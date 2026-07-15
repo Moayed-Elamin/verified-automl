@@ -1,0 +1,164 @@
+{
+  "data_quality_flags": [
+    {
+      "column": "total_listening_seconds",
+      "issue": "Contains impossible negative values (min -6.27e17) and a max exactly at int64 overflow boundary (9.22e15), indicating integer overflow/corruption in aggregation pipeline",
+      "severity": "high"
+    },
+    {
+      "column": "avg_listening_seconds_per_day",
+      "issue": "Negative values (min -1.5e15) and implausible magnitude, derived from corrupted total_listening_seconds",
+      "severity": "high"
+    },
+    {
+      "column": "max_listening_seconds_day",
+      "issue": "Max value (9223372036854776.0) equals INT64_MAX, clear overflow artifact",
+      "severity": "high"
+    },
+    {
+      "column": "listening_seconds_per_play",
+      "issue": "Negative average (-19793790298) and huge min/max range, impossible for a seconds-per-play metric; propagated from corrupted seconds fields",
+      "severity": "high"
+    },
+    {
+      "column": "member_tenure_days",
+      "issue": "Minimum value is -54, negative tenure is impossible and suggests registration/reference date inconsistency",
+      "severity": "medium"
+    },
+    {
+      "column": "gender",
+      "issue": "59.9% missing values, may need to be treated as its own category or dropped",
+      "severity": "high"
+    },
+    {
+      "column": "age_plausible",
+      "issue": "60.2% missing, consistent with age_is_missing_or_invalid flag (mean 0.60); raw age likely had many invalid/placeholder values before cleaning",
+      "severity": "high"
+    },
+    {
+      "column": "city",
+      "issue": "11.3% missing, perfectly aligned with has_member_profile/registered_via_is_missing, indicating structural missingness (no profile record) rather than random",
+      "severity": "medium"
+    },
+    {
+      "column": "registered_via",
+      "issue": "11.3% missing, same structural pattern as city",
+      "severity": "medium"
+    },
+    {
+      "column": "split_time",
+      "issue": "495 rows (0.05%) missing the temporal split marker, which is critical for leakage-safe feature construction",
+      "severity": "medium"
+    },
+    {
+      "column": "transaction_count/total_payment/etc.",
+      "issue": "0.26% missing, likely users with has_transactions=0; should be imputed with 0 or a sentinel consistent with the flag",
+      "severity": "low"
+    },
+    {
+      "column": "listening_days/total_num_*/total_unique_songs",
+      "issue": "12.4% missing, consistent with has_listening_history=0 flag; needs explicit imputation strategy rather than default NaN handling",
+      "severity": "medium"
+    },
+    {
+      "column": "payment_to_plan_price_ratio",
+      "issue": "Max value of 13.4 suggests outlier/data entry anomalies in payment vs plan price",
+      "severity": "low"
+    }
+  ],
+  "suspected_leaky_or_temporal_columns": [
+    {
+      "column": "split_time",
+      "reason": "Marks the observation cutoff; all engineered features must be verified to only use data strictly prior to this timestamp to avoid leakage"
+    },
+    {
+      "column": "days_since_last_transaction",
+      "reason": "Relative-time feature computed against split_time; must confirm it does not use transactions occurring after the churn label period"
+    },
+    {
+      "column": "days_since_last_listening",
+      "reason": "Same leakage risk as above for listening activity relative to split_time"
+    },
+    {
+      "column": "transaction_history_days / listening_history_days / member_tenure_days",
+      "reason": "Duration features anchored to split_time; correctness depends on split_time integrity and consistent computation before the churn window"
+    },
+    {
+      "column": "total_payment/total_plan_price/transaction_count/cancel_count/auto_renew_count",
+      "reason": "Aggregate features over user history; if aggregation window is not strictly bounded before split_time (e.g., includes the churn evaluation period), these will leak future information about churn status"
+    },
+    {
+      "column": "listening aggregates (total_num_25/50/75/985/100, total_unique_songs, total_song_plays, total_listening_seconds)",
+      "reason": "Same risk as transaction aggregates -- need confirmation that listening logs used for aggregation predate the churn observation window"
+    }
+  ],
+  "redundant_column_groups": [
+    {
+      "columns": [
+        "total_payment",
+        "total_plan_price"
+      ],
+      "reason": "Spearman corr 0.99, essentially duplicate financial signal"
+    },
+    {
+      "columns": [
+        "cancel_count",
+        "cancel_ratio"
+      ],
+      "reason": "Spearman corr 0.99, ratio is a rescaled version of the count"
+    },
+    {
+      "columns": [
+        "total_num_50",
+        "total_num_75",
+        "total_num_985"
+      ],
+      "reason": "Chain of correlations >=0.96, all represent similar partial-play behavior buckets"
+    },
+    {
+      "columns": [
+        "total_num_100",
+        "total_unique_songs",
+        "total_song_plays"
+      ],
+      "reason": "Correlations >=0.96, represent overlapping measures of listening volume"
+    },
+    {
+      "columns": [
+        "has_member_profile",
+        "city_is_missing",
+        "registered_via_is_missing"
+      ],
+      "reason": "Perfectly (or near-perfectly, -1.0/1.0) correlated indicator flags encoding the same 'has profile' information"
+    },
+    {
+      "columns": [
+        "full_play_rate",
+        "skip_rate"
+      ],
+      "reason": "Corr -0.95, nearly complementary/redundant rates"
+    },
+    {
+      "columns": [
+        "age_is_missing_or_invalid",
+        "gender_is_missing"
+      ],
+      "reason": "Corr 0.95, both largely reflect the same incomplete-profile population"
+    }
+  ],
+  "preprocessing_recommendations": [
+    "Investigate and fix the overflow bug in total_listening_seconds, avg_listening_seconds_per_day, max_listening_seconds_day, and listening_seconds_per_play (likely int64 overflow during aggregation) before using them as features; recompute from raw per-play logs if possible or clip/flag corrupted rows",
+    "Clip member_tenure_days at 0 (or treat negative values as missing/data error) and investigate root cause in registration/reference date logic",
+    "Confirm split_time integrity for the 495 missing rows; drop these rows or impute carefully since split_time anchors all temporal feature windows",
+    "Audit the feature engineering pipeline to guarantee all aggregate/history features are computed using only data strictly before split_time, to eliminate potential target leakage",
+    "Impute city/registered_via/gender/age using an explicit 'missing' category (already partially captured via *_is_missing flags) rather than mean/mode imputation, given the missingness is structural (linked to has_member_profile)",
+    "Drop one column from each redundant/highly-correlated group (e.g., keep total_plan_price over total_payment, cancel_ratio over cancel_count, total_num_100 or total_song_plays over the others, skip_rate over full_play_rate) to reduce multicollinearity, or apply PCA/feature selection",
+    "Collapse has_member_profile/city_is_missing/registered_via_is_missing into a single indicator since they are perfectly correlated",
+    "Exclude msno from model features; retain only as an identifier/join key",
+    "Address severe class imbalance (91:9) via stratified train/val/test splits, class weighting, or resampling (e.g., SMOTE) and evaluate using PR-AUC/F1/recall rather than accuracy",
+    "Standardize/scale numeric features given wide variance in magnitude (payment amounts vs. counts vs. seconds) prior to model training, especially for distance-based or regularized models",
+    "Impute 0.26% missing transaction fields and 12.4% missing listening fields with 0 (or sentinel) values, since they align with has_transactions=0 / has_listening_history=0 flags",
+    "Cap/winsorize extreme outliers in payment_to_plan_price_ratio and other ratio features before modeling"
+  ],
+  "summary": "The dataset (970,960 rows, 53 columns) is well-instrumented with pre-engineered ratios and missingness flags, but has a critical data corruption issue: total_listening_seconds and its derivatives contain impossible negative values and int64-overflow artifacts that must be fixed before use. Several columns show structural (non-random) missingness tied to has_member_profile (city, registered_via, gender, age) which should be imputed with explicit missing indicators rather than generic strategies. There is meaningful redundancy across payment, cancellation, and listening-volume feature groups, plus duplicate missingness-indicator flags, warranting feature pruning or dimensionality reduction. The most significant modeling risk is potential temporal leakage: numerous aggregate features (transactions, cancellations, listening activity) and relative-time features are anchored to split_time, and their construction must be verified to only use pre-cutoff data given this is a churn prediction task with 91:9 class imbalance requiring careful evaluation metrics and stratified sampling."
+}

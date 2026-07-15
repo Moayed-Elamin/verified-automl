@@ -1,0 +1,655 @@
+{
+  "n_rows": 970960,
+  "n_columns": 53,
+  "target": {
+    "name": "is_churn",
+    "value_counts": {
+      "0": 883630,
+      "1": 87330
+    },
+    "class_balance_pct": {
+      "0": 91.0058,
+      "1": 8.9942
+    }
+  },
+  "columns": {
+    "msno": {
+      "dtype": "str",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 970960
+    },
+    "is_churn": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "split_time": {
+      "dtype": "datetime64[us]",
+      "missing_count": 495,
+      "missing_pct": 0.051,
+      "n_unique": 1092
+    },
+    "city": {
+      "dtype": "float64",
+      "missing_count": 109993,
+      "missing_pct": 11.3283,
+      "n_unique": 21
+    },
+    "gender": {
+      "dtype": "str",
+      "missing_count": 582055,
+      "missing_pct": 59.9463,
+      "n_unique": 2
+    },
+    "registered_via": {
+      "dtype": "float64",
+      "missing_count": 109993,
+      "missing_pct": 11.3283,
+      "n_unique": 5
+    },
+    "transaction_count": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 57
+    },
+    "total_payment": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 4546
+    },
+    "avg_payment": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 15778
+    },
+    "min_payment": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 44
+    },
+    "max_payment": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 44
+    },
+    "total_plan_price": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 4458
+    },
+    "avg_plan_price": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 16850
+    },
+    "avg_plan_days": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 4194
+    },
+    "max_plan_days": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 31
+    },
+    "auto_renew_count": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 48
+    },
+    "cancel_count": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 13
+    },
+    "most_common_payment_method": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 38
+    },
+    "listening_days": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 790
+    },
+    "total_num_25": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 18503
+    },
+    "total_num_50": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 5843
+    },
+    "total_num_75": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 3878
+    },
+    "total_num_985": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 5178
+    },
+    "total_num_100": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 56139
+    },
+    "total_unique_songs": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 51511
+    },
+    "avg_unique_songs_per_day": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 532142
+    },
+    "max_unique_songs_day": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 1217
+    },
+    "total_listening_seconds": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 849837
+    },
+    "avg_listening_seconds_per_day": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 849920
+    },
+    "max_listening_seconds_day": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 843519
+    },
+    "has_member_profile": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "age_is_missing_or_invalid": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "age_plausible": {
+      "dtype": "float64",
+      "missing_count": 584245,
+      "missing_pct": 60.1719,
+      "n_unique": 100
+    },
+    "gender_is_missing": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "city_is_missing": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "registered_via_is_missing": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "has_transactions": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "auto_renew_ratio": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 337
+    },
+    "cancel_ratio": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 172
+    },
+    "payment_to_plan_price_ratio": {
+      "dtype": "float64",
+      "missing_count": 2897,
+      "missing_pct": 0.2984,
+      "n_unique": 20528
+    },
+    "avg_payment_per_plan_day": {
+      "dtype": "float64",
+      "missing_count": 2529,
+      "missing_pct": 0.2605,
+      "n_unique": 32967
+    },
+    "payment_range": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 235
+    },
+    "has_listening_history": {
+      "dtype": "int64",
+      "missing_count": 0,
+      "missing_pct": 0.0,
+      "n_unique": 2
+    },
+    "total_song_plays": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 65181
+    },
+    "full_play_rate": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 696425
+    },
+    "skip_rate": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 676368
+    },
+    "unique_song_ratio": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 676462
+    },
+    "listening_seconds_per_play": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 849981
+    },
+    "member_tenure_days": {
+      "dtype": "float64",
+      "missing_count": 109993,
+      "missing_pct": 11.3283,
+      "n_unique": 4749
+    },
+    "days_since_last_transaction": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 619
+    },
+    "transaction_history_days": {
+      "dtype": "float64",
+      "missing_count": 2527,
+      "missing_pct": 0.2603,
+      "n_unique": 790
+    },
+    "days_since_last_listening": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 790
+    },
+    "listening_history_days": {
+      "dtype": "float64",
+      "missing_count": 120664,
+      "missing_pct": 12.4273,
+      "n_unique": 790
+    }
+  },
+  "datetime_columns": [
+    "split_time"
+  ],
+  "likely_id_columns": [
+    "msno"
+  ],
+  "high_correlation_pairs": [
+    {
+      "column_a": "total_payment",
+      "column_b": "total_plan_price",
+      "spearman_corr": 0.9875
+    },
+    {
+      "column_a": "cancel_count",
+      "column_b": "cancel_ratio",
+      "spearman_corr": 0.9928
+    },
+    {
+      "column_a": "total_num_50",
+      "column_b": "total_num_75",
+      "spearman_corr": 0.9809
+    },
+    {
+      "column_a": "total_num_75",
+      "column_b": "total_num_985",
+      "spearman_corr": 0.9677
+    },
+    {
+      "column_a": "total_num_100",
+      "column_b": "total_unique_songs",
+      "spearman_corr": 0.9683
+    },
+    {
+      "column_a": "total_num_100",
+      "column_b": "total_song_plays",
+      "spearman_corr": 0.9858
+    },
+    {
+      "column_a": "total_unique_songs",
+      "column_b": "total_song_plays",
+      "spearman_corr": 0.9857
+    },
+    {
+      "column_a": "has_member_profile",
+      "column_b": "city_is_missing",
+      "spearman_corr": -1.0
+    },
+    {
+      "column_a": "has_member_profile",
+      "column_b": "registered_via_is_missing",
+      "spearman_corr": -1.0
+    },
+    {
+      "column_a": "age_is_missing_or_invalid",
+      "column_b": "gender_is_missing",
+      "spearman_corr": 0.9542
+    },
+    {
+      "column_a": "city_is_missing",
+      "column_b": "registered_via_is_missing",
+      "spearman_corr": 1.0
+    },
+    {
+      "column_a": "full_play_rate",
+      "column_b": "skip_rate",
+      "spearman_corr": -0.9528
+    }
+  ],
+  "numeric_stats": {
+    "is_churn": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.08994191315811156
+    },
+    "city": {
+      "min": 1.0,
+      "max": 22.0,
+      "mean": 5.937294925357185
+    },
+    "registered_via": {
+      "min": 3.0,
+      "max": 13.0,
+      "mean": 6.892743856617036
+    },
+    "transaction_count": {
+      "min": 1.0,
+      "max": 64.0,
+      "mean": 15.616553752298817
+    },
+    "total_payment": {
+      "min": 0.0,
+      "max": 8138.0,
+      "mean": 2138.12812450629
+    },
+    "avg_payment": {
+      "min": 0.0,
+      "max": 2000.0,
+      "mean": 150.47581597781905
+    },
+    "min_payment": {
+      "min": 0.0,
+      "max": 2000.0,
+      "mean": 128.91037067097054
+    },
+    "max_payment": {
+      "min": 0.0,
+      "max": 2000.0,
+      "mean": 182.68978029455832
+    },
+    "total_plan_price": {
+      "min": 0.0,
+      "max": 8139.0,
+      "mean": 2065.062760149644
+    },
+    "avg_plan_price": {
+      "min": 0.0,
+      "max": 2000.0,
+      "mean": 147.5877310249635
+    },
+    "avg_plan_days": {
+      "min": 0.0,
+      "max": 450.0,
+      "mean": 34.147007891540085
+    },
+    "max_plan_days": {
+      "min": 0.0,
+      "max": 450.0,
+      "mean": 41.566387142941224
+    },
+    "auto_renew_count": {
+      "min": 0.0,
+      "max": 62.0,
+      "mean": 14.39013333911587
+    },
+    "cancel_count": {
+      "min": 0.0,
+      "max": 20.0,
+      "mean": 0.2565102593571264
+    },
+    "most_common_payment_method": {
+      "min": 2.0,
+      "max": 41.0,
+      "mean": 38.94492752725279
+    },
+    "listening_days": {
+      "min": 1.0,
+      "max": 790.0,
+      "mean": 278.69173087959956
+    },
+    "total_num_25": {
+      "min": 0.0,
+      "max": 911417.0,
+      "mean": 1821.5139527882054
+    },
+    "total_num_50": {
+      "min": 0.0,
+      "max": 40823.0,
+      "mean": 452.41685248431133
+    },
+    "total_num_75": {
+      "min": 0.0,
+      "max": 21486.0,
+      "mean": 282.99373629888885
+    },
+    "total_num_985": {
+      "min": 0.0,
+      "max": 56441.0,
+      "mean": 314.7331776228513
+    },
+    "total_num_100": {
+      "min": 0.0,
+      "max": 444898.0,
+      "mean": 8569.063006294278
+    },
+    "total_unique_songs": {
+      "min": 1.0,
+      "max": 268047.0,
+      "mean": 8423.507861968068
+    },
+    "avg_unique_songs_per_day": {
+      "min": 1.0,
+      "max": 1308.24,
+      "mean": 25.271629354777726
+    },
+    "max_unique_songs_day": {
+      "min": 1.0,
+      "max": 3869.0,
+      "mean": 127.02971553435509
+    },
+    "total_listening_seconds": {
+      "min": -6.27189298493297e+17,
+      "max": 9223372047343060.0,
+      "mean": -359271716307645.25
+    },
+    "avg_listening_seconds_per_day": {
+      "min": -1537228672801343.0,
+      "max": 42504018606848.22,
+      "mean": -703058424074.2705
+    },
+    "max_listening_seconds_day": {
+      "min": 0.078,
+      "max": 9223372036854776.0,
+      "mean": 271181258485.26233
+    },
+    "has_member_profile": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.8867172695064678
+    },
+    "age_is_missing_or_invalid": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.6017189173601384
+    },
+    "age_plausible": {
+      "min": 1.0,
+      "max": 100.0,
+      "mean": 29.904216283309413
+    },
+    "gender_is_missing": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.5994634176485129
+    },
+    "city_is_missing": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.11328273049353217
+    },
+    "registered_via_is_missing": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.11328273049353217
+    },
+    "has_transactions": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.9973974211090055
+    },
+    "auto_renew_ratio": {
+      "min": 0.0,
+      "max": 1.0,
+      "mean": 0.8694623632399754
+    },
+    "cancel_ratio": {
+      "min": 0.0,
+      "max": 1.0,
+      "mean": 0.01408976453658629
+    },
+    "payment_to_plan_price_ratio": {
+      "min": 0.0,
+      "max": 13.395348837209303,
+      "mean": 1.0249593596752336
+    },
+    "avg_payment_per_plan_day": {
+      "min": 0.0,
+      "max": 65.6,
+      "mean": 4.468419751386068
+    },
+    "payment_range": {
+      "min": 0.0,
+      "max": 2000.0,
+      "mean": 53.779409623587796
+    },
+    "has_listening_history": {
+      "min": 0,
+      "max": 1,
+      "mean": 0.8757271154321496
+    },
+    "total_song_plays": {
+      "min": 1.0,
+      "max": 1015750.0,
+      "mean": 11440.720725488536
+    },
+    "full_play_rate": {
+      "min": 0.0,
+      "max": 1.0,
+      "mean": 0.6773965811384062
+    },
+    "skip_rate": {
+      "min": 0.0,
+      "max": 1.0,
+      "mean": 0.20571454054354374
+    },
+    "unique_song_ratio": {
+      "min": 0.003267736547817878,
+      "max": 1.0,
+      "mean": 0.7623177166722004
+    },
+    "listening_seconds_per_play": {
+      "min": -46001855545294.42,
+      "max": 1962002135198.8462,
+      "mean": -19793790298.53792
+    },
+    "member_tenure_days": {
+      "min": -54.0,
+      "max": 4723.0,
+      "mean": 1264.7011116570088
+    },
+    "days_since_last_transaction": {
+      "min": 1.0,
+      "max": 789.0,
+      "mean": 21.443424583838013
+    },
+    "transaction_history_days": {
+      "min": 1.0,
+      "max": 790.0,
+      "mean": 481.6557407688503
+    },
+    "days_since_last_listening": {
+      "min": 1.0,
+      "max": 790.0,
+      "mean": 25.076017057589358
+    },
+    "listening_history_days": {
+      "min": 1.0,
+      "max": 790.0,
+      "mean": 507.25646127936625
+    }
+  }
+}
