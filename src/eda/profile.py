@@ -1,6 +1,7 @@
 """Pandas-only structured DataFrame profiling for downstream LLM interpretation."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -8,6 +9,32 @@ import pandas as pd
 
 ID_UNIQUE_RATIO_THRESHOLD = 0.95
 HIGH_CORRELATION_THRESHOLD = 0.95
+OUTLIER_IQR_MULTIPLIER = 1.5
+OUTLIER_PCT_THRESHOLD = 1.0
+SENTINEL_CANDIDATES = [-999, -1, 0, 999, 9999, -9999]
+SENTINEL_PCT_THRESHOLD = 5.0
+NONNEGATIVE_NAME_HINTS = [
+    "count",
+    "days",
+    "seconds",
+    "payment",
+    "price",
+    "num_",
+    "plays",
+    "songs",
+    "tenure",
+    "history",
+]
+PARSEABLE_DATE_PCT_THRESHOLD = 80.0
+RECENCY_NAME_PATTERNS = [
+    "days_since",
+    "days_ago",
+    "days_to",
+    "last_",
+    "_date",
+    "recency",
+    "time_since",
+]
 
 
 def _to_native(value: Any) -> Any:
@@ -25,6 +52,19 @@ def _to_native(value: Any) -> Any:
     return value
 
 
+def _datetime_series_facts(series: pd.Series) -> dict[str, Any] | None:
+    non_null = series.dropna()
+    if non_null.empty:
+        return None
+    min_ts = non_null.min()
+    max_ts = non_null.max()
+    return {
+        "min": min_ts.isoformat() if hasattr(min_ts, "isoformat") else str(min_ts),
+        "max": max_ts.isoformat() if hasattr(max_ts, "isoformat") else str(max_ts),
+        "span_days": int((max_ts - min_ts).days),
+    }
+
+
 def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[str, Any]:
     n_rows, n_columns = df.shape
 
@@ -32,6 +72,9 @@ def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[s
     datetime_columns: list[str] = []
     likely_id_columns: list[str] = []
     numeric_stats: dict[str, Any] = {}
+    outlier_summary: dict[str, Any] = {}
+    suspicious_sentinel_values: list[dict[str, Any]] = []
+    negative_values_in_nonnegative_columns: list[dict[str, Any]] = []
 
     for col in df.columns:
         series = df[col]
@@ -60,6 +103,47 @@ def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[s
                 "mean": _to_native(series.mean()),
             }
 
+            non_null_count = int(series.notna().sum())
+
+            if non_null_count > 0:
+                q1 = series.quantile(0.25)
+                q3 = series.quantile(0.75)
+                iqr = q3 - q1
+                lower_bound = q1 - OUTLIER_IQR_MULTIPLIER * iqr
+                upper_bound = q3 + OUTLIER_IQR_MULTIPLIER * iqr
+                outlier_count = int(((series < lower_bound) | (series > upper_bound)).sum())
+                outlier_pct = round(outlier_count / non_null_count * 100, 4)
+                if outlier_pct > OUTLIER_PCT_THRESHOLD:
+                    outlier_summary[col] = {
+                        "outlier_count": outlier_count,
+                        "outlier_pct": outlier_pct,
+                    }
+
+                for sentinel in SENTINEL_CANDIDATES:
+                    sentinel_count = int((series == sentinel).sum())
+                    if sentinel_count == 0:
+                        continue
+                    sentinel_pct = round(sentinel_count / non_null_count * 100, 4)
+                    if sentinel_pct > SENTINEL_PCT_THRESHOLD:
+                        suspicious_sentinel_values.append(
+                            {
+                                "column": col,
+                                "value": sentinel,
+                                "pct_of_column": sentinel_pct,
+                            }
+                        )
+
+            col_name_lower = col.lower()
+            if any(hint in col_name_lower for hint in NONNEGATIVE_NAME_HINTS):
+                negative_count = int((series < 0).sum())
+                if negative_count > 0:
+                    negative_values_in_nonnegative_columns.append(
+                        {
+                            "column": col,
+                            "negative_count": negative_count,
+                        }
+                    )
+
     high_correlation_pairs: list[dict[str, Any]] = []
     numeric_cols = list(numeric_stats.keys())
     if len(numeric_cols) >= 2:
@@ -77,6 +161,48 @@ def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[s
                             "spearman_corr": round(float(corr_value), 4),
                         }
                     )
+
+    temporal_datetime_facts: dict[str, Any] = {}
+    for col in datetime_columns:
+        facts = _datetime_series_facts(df[col])
+        if facts is not None:
+            temporal_datetime_facts[col] = facts
+
+    parseable_date_columns: dict[str, Any] = {}
+    for col in df.columns:
+        if col in datetime_columns:
+            continue
+        series = df[col]
+        if not (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
+            continue
+        non_null_count = int(series.notna().sum())
+        if non_null_count == 0:
+            continue
+        parsed = pd.to_datetime(series, errors="coerce")
+        parsed_count = int(parsed.notna().sum())
+        parsed_pct = parsed_count / non_null_count * 100
+        if parsed_pct > PARSEABLE_DATE_PCT_THRESHOLD:
+            facts = _datetime_series_facts(parsed)
+            if facts is not None:
+                parseable_date_columns[col] = facts
+
+    recency_feature_candidates: list[dict[str, Any]] = []
+    for col in df.columns:
+        col_lower = col.lower()
+        matched_pattern = next((p for p in RECENCY_NAME_PATTERNS if p in col_lower), None)
+        if matched_pattern is None:
+            continue
+        candidate: dict[str, Any] = {"column": col, "pattern_matched": matched_pattern}
+        if col in numeric_stats:
+            candidate["min"] = numeric_stats[col]["min"]
+            candidate["max"] = numeric_stats[col]["max"]
+        recency_feature_candidates.append(candidate)
+
+    temporal_facts = {
+        "datetime_columns": temporal_datetime_facts,
+        "parseable_date_columns": parseable_date_columns,
+        "recency_feature_candidates": recency_feature_candidates,
+    }
 
     target_summary: dict[str, Any] | None = None
     if target_col is not None:
@@ -103,6 +229,11 @@ def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[s
         "likely_id_columns": likely_id_columns,
         "high_correlation_pairs": high_correlation_pairs,
         "numeric_stats": numeric_stats,
+        "n_duplicate_rows": int(df.duplicated().sum()),
+        "outlier_summary": outlier_summary,
+        "suspicious_sentinel_values": suspicious_sentinel_values,
+        "negative_values_in_nonnegative_columns": negative_values_in_nonnegative_columns,
+        "temporal_facts": temporal_facts,
     }
 
 
@@ -112,3 +243,7 @@ if __name__ == "__main__":
     )
     profile = profile_dataframe(df, target_col="is_churn")
     print(json.dumps(profile, indent=2))
+
+    output_path = Path(__file__).resolve().parents[2] / "profile_churn_sample.json"
+    with open(output_path, "w") as f:
+        json.dump(profile, f, indent=2)

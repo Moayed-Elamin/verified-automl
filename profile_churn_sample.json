@@ -651,5 +651,269 @@
       "max": 790.0,
       "mean": 507.25646127936625
     }
+  },
+  "n_duplicate_rows": 0,
+  "outlier_summary": {
+    "is_churn": {
+      "outlier_count": 87330,
+      "outlier_pct": 8.9942
+    },
+    "registered_via": {
+      "outlier_count": 109850,
+      "outlier_pct": 12.7589
+    },
+    "avg_payment": {
+      "outlier_count": 37763,
+      "outlier_pct": 3.8994
+    },
+    "min_payment": {
+      "outlier_count": 96488,
+      "outlier_pct": 9.9633
+    },
+    "max_payment": {
+      "outlier_count": 53614,
+      "outlier_pct": 5.5362
+    },
+    "avg_plan_price": {
+      "outlier_count": 36138,
+      "outlier_pct": 3.7316
+    },
+    "avg_plan_days": {
+      "outlier_count": 127137,
+      "outlier_pct": 13.1281
+    },
+    "max_plan_days": {
+      "outlier_count": 185493,
+      "outlier_pct": 19.1539
+    },
+    "cancel_count": {
+      "outlier_count": 200620,
+      "outlier_pct": 20.7159
+    },
+    "most_common_payment_method": {
+      "outlier_count": 78736,
+      "outlier_pct": 8.1302
+    },
+    "total_num_25": {
+      "outlier_count": 67151,
+      "outlier_pct": 7.8974
+    },
+    "total_num_50": {
+      "outlier_count": 59257,
+      "outlier_pct": 6.969
+    },
+    "total_num_75": {
+      "outlier_count": 55625,
+      "outlier_pct": 6.5418
+    },
+    "total_num_985": {
+      "outlier_count": 61741,
+      "outlier_pct": 7.2611
+    },
+    "total_num_100": {
+      "outlier_count": 56407,
+      "outlier_pct": 6.6338
+    },
+    "total_unique_songs": {
+      "outlier_count": 49011,
+      "outlier_pct": 5.764
+    },
+    "avg_unique_songs_per_day": {
+      "outlier_count": 42953,
+      "outlier_pct": 5.0515
+    },
+    "max_unique_songs_day": {
+      "outlier_count": 31536,
+      "outlier_pct": 3.7088
+    },
+    "total_listening_seconds": {
+      "outlier_count": 71315,
+      "outlier_pct": 8.3871
+    },
+    "avg_listening_seconds_per_day": {
+      "outlier_count": 69320,
+      "outlier_pct": 8.1525
+    },
+    "max_listening_seconds_day": {
+      "outlier_count": 33703,
+      "outlier_pct": 3.9637
+    },
+    "has_member_profile": {
+      "outlier_count": 109993,
+      "outlier_pct": 11.3283
+    },
+    "age_plausible": {
+      "outlier_count": 14855,
+      "outlier_pct": 3.8413
+    },
+    "city_is_missing": {
+      "outlier_count": 109993,
+      "outlier_pct": 11.3283
+    },
+    "registered_via_is_missing": {
+      "outlier_count": 109993,
+      "outlier_pct": 11.3283
+    },
+    "auto_renew_ratio": {
+      "outlier_count": 184758,
+      "outlier_pct": 19.078
+    },
+    "cancel_ratio": {
+      "outlier_count": 200620,
+      "outlier_pct": 20.7159
+    },
+    "payment_to_plan_price_ratio": {
+      "outlier_count": 92523,
+      "outlier_pct": 9.5575
+    },
+    "payment_range": {
+      "outlier_count": 117565,
+      "outlier_pct": 12.1397
+    },
+    "has_listening_history": {
+      "outlier_count": 120664,
+      "outlier_pct": 12.4273
+    },
+    "total_song_plays": {
+      "outlier_count": 50359,
+      "outlier_pct": 5.9225
+    },
+    "full_play_rate": {
+      "outlier_count": 28515,
+      "outlier_pct": 3.3535
+    },
+    "skip_rate": {
+      "outlier_count": 34789,
+      "outlier_pct": 4.0914
+    },
+    "unique_song_ratio": {
+      "outlier_count": 32858,
+      "outlier_pct": 3.8643
+    },
+    "listening_seconds_per_play": {
+      "outlier_count": 41846,
+      "outlier_pct": 4.9213
+    },
+    "member_tenure_days": {
+      "outlier_count": 28638,
+      "outlier_pct": 3.3263
+    },
+    "days_since_last_transaction": {
+      "outlier_count": 33027,
+      "outlier_pct": 3.4104
+    },
+    "days_since_last_listening": {
+      "outlier_count": 137513,
+      "outlier_pct": 16.1724
+    }
+  },
+  "suspicious_sentinel_values": [
+    {
+      "column": "is_churn",
+      "value": 0,
+      "pct_of_column": 91.0058
+    },
+    {
+      "column": "min_payment",
+      "value": 0,
+      "pct_of_column": 8.6734
+    },
+    {
+      "column": "auto_renew_count",
+      "value": 0,
+      "pct_of_column": 10.4583
+    },
+    {
+      "column": "cancel_count",
+      "value": 0,
+      "pct_of_column": 79.2841
+    },
+    {
+      "column": "has_member_profile",
+      "value": 0,
+      "pct_of_column": 11.3283
+    },
+    {
+      "column": "age_is_missing_or_invalid",
+      "value": 0,
+      "pct_of_column": 39.8281
+    },
+    {
+      "column": "gender_is_missing",
+      "value": 0,
+      "pct_of_column": 40.0537
+    },
+    {
+      "column": "city_is_missing",
+      "value": 0,
+      "pct_of_column": 88.6717
+    },
+    {
+      "column": "registered_via_is_missing",
+      "value": 0,
+      "pct_of_column": 88.6717
+    },
+    {
+      "column": "auto_renew_ratio",
+      "value": 0,
+      "pct_of_column": 10.4583
+    },
+    {
+      "column": "cancel_ratio",
+      "value": 0,
+      "pct_of_column": 79.2841
+    },
+    {
+      "column": "payment_range",
+      "value": 0,
+      "pct_of_column": 72.0694
+    },
+    {
+      "column": "has_listening_history",
+      "value": 0,
+      "pct_of_column": 12.4273
+    }
+  ],
+  "negative_values_in_nonnegative_columns": [
+    {
+      "column": "total_listening_seconds",
+      "negative_count": 15907
+    },
+    {
+      "column": "avg_listening_seconds_per_day",
+      "negative_count": 15907
+    },
+    {
+      "column": "listening_seconds_per_play",
+      "negative_count": 15907
+    },
+    {
+      "column": "member_tenure_days",
+      "negative_count": 758
+    }
+  ],
+  "temporal_facts": {
+    "datetime_columns": {
+      "split_time": {
+        "min": "2004-08-26T00:00:00",
+        "max": "2017-03-31T00:00:00",
+        "span_days": 4600
+      }
+    },
+    "parseable_date_columns": {},
+    "recency_feature_candidates": [
+      {
+        "column": "days_since_last_transaction",
+        "pattern_matched": "days_since",
+        "min": 1.0,
+        "max": 789.0
+      },
+      {
+        "column": "days_since_last_listening",
+        "pattern_matched": "days_since",
+        "min": 1.0,
+        "max": 790.0
+      }
+    ]
   }
 }
