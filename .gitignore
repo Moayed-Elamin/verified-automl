@@ -2,4 +2,7 @@
 .env
 .venv/
 __pycache__/
+.pytest_cache/
+.claude/settings.local.json
+/artifacts/agentic_automl/runs/
 *.parquet
