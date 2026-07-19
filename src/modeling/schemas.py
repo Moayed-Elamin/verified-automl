@@ -54,7 +54,7 @@ class Decision(str, Enum):
     STOP = "STOP"
 
 
-def _coerce_enum(value: Any, enum_type: type[Enum], field_name: str) -> Enum:
+def coerce_enum(value: Any, enum_type: type[Enum], field_name: str) -> Enum:
     """Convert strings to enums while producing narrow validation errors."""
     if isinstance(value, enum_type):
         return value
@@ -118,10 +118,10 @@ class SearchConfig(SerializableContract):
     run_id: str = field(default_factory=lambda: uuid4().hex)
 
     def __post_init__(self) -> None:
-        self.task = _coerce_enum(self.task, TaskType, "task")
+        self.task = coerce_enum(self.task, TaskType, "task")
         if self.task != TaskType.BINARY_CLASSIFICATION:
             raise ValueError("Only binary_classification is supported.")
-        self.primary_metric = _coerce_enum(self.primary_metric, MetricName, "primary_metric")
+        self.primary_metric = coerce_enum(self.primary_metric, MetricName, "primary_metric")
         if self.time_budget_seconds <= 0:
             raise ValueError("time_budget_seconds must be positive.")
         self.estimator_allowlist = [str(estimator) for estimator in self.estimator_allowlist]
@@ -145,7 +145,7 @@ class SearchResult(SerializableContract):
 
     def __post_init__(self) -> None:
         self.run_id = str(self.run_id)
-        self.status = _coerce_enum(self.status, SearchStatus, "status")
+        self.status = coerce_enum(self.status, SearchStatus, "status")
         if self.runtime_seconds < 0:
             raise ValueError("runtime_seconds must be non-negative.")
         self.warnings = [str(warning) for warning in self.warnings]
@@ -186,7 +186,7 @@ class BaselineResult(SerializableContract):
     verified_metrics: EvaluationResult
 
     def __post_init__(self) -> None:
-        self.baseline_type = _coerce_enum(self.baseline_type, BaselineType, "baseline_type")
+        self.baseline_type = coerce_enum(self.baseline_type, BaselineType, "baseline_type")
         if not isinstance(self.verified_metrics, EvaluationResult):
             raise TypeError("verified_metrics must be an EvaluationResult.")
 
@@ -203,7 +203,7 @@ class DecisionResult(SerializableContract):
     retries_remaining: int
 
     def __post_init__(self) -> None:
-        self.decision = _coerce_enum(self.decision, Decision, "decision")
+        self.decision = coerce_enum(self.decision, Decision, "decision")
         self.reason = str(self.reason)
         if self.retries_remaining < 0:
             raise ValueError("retries_remaining must be non-negative.")
