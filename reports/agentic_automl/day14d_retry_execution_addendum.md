@@ -113,3 +113,63 @@ This is a cosmetic characteristic of the current design, not a defect: the stage
 field briefly lags the true position of the run. Any future stage-reset behavior
 should be introduced as a routing change rather than by giving a node knowledge
 of its own successor.
+
+## Findings for a future escalation policy
+
+These are findings for future policy design, **not** a change being made now.
+`retry_node`'s current escalation logic is unchanged by this section: it still
+adds `"rf"` once and grants `+1.0s` of time budget per retry.
+
+### xgboost and xgb_limitdepth are already safe to add
+
+Both are members of FLAML's default classification estimator set, hard-coded in
+`flaml/automl/task/generic_task.py` (FLAML 2.6.0):
+
+```python
+            estimator_list = [
+                "lgbm",
+                "rf",
+                "xgboost",
+                "extra_tree",
+                "xgb_limitdepth",
+                "lgbm_spark",
+                "rf_spark",
+                "sgd",
+            ]
+```
+
+Resolving that list at runtime in this environment yields
+`['lgbm', 'rf', 'xgboost', 'extra_tree', 'xgb_limitdepth', 'sgd', 'lrl1']`, and
+`xgboost==2.1.4` is pinned in `requirements.txt` (installed transitively, since
+FLAML declares `xgboost<3.0.0,>=0.90; extra == "automl"`).
+
+A future escalation ladder could therefore progress `rf` -> `xgboost` /
+`xgb_limitdepth` across successive retries, instead of plateauing after adding
+`rf` once as it does today.
+
+### catboost is not safe to add without further work
+
+`catboost` is not installed in this environment, and it appears in
+`requirements.txt` nowhere. FLAML declares it only under optional extras
+(`extra == "catboost"`, `"test"`, `"benchmark"`), never under `"automl"`.
+
+FLAML's own auto-detection skips it safely:
+
+```python
+            try:
+                import catboost
+
+                estimator_list += ["catboost"]
+            except ImportError:
+                pass
+```
+
+That protection applies **only on the default `"auto"` path**. An explicit
+allowlist bypasses it entirely — `default_estimator_list` returns early via
+`if "auto" != estimator_list`, and `src/modeling/search.py` passes
+`estimator_list=config.estimator_allowlist or None`. So adding `"catboost"` to
+an explicit allowlist today would reach FLAML's estimator registry with the
+package missing and fail at runtime.
+
+Using catboost would first require adding it to `requirements.txt` as a new
+pinned dependency.
