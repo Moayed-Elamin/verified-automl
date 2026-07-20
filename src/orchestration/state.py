@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 from src.modeling.schemas import Decision, SerializableContract, coerce_enum
 
@@ -41,7 +42,11 @@ class OrchestrationState(SerializableContract):
     warnings: dict[str, list[str]] = field(default_factory=dict)
     retry_budget: int = 0
     retries_used: int = 0
-    artifact_paths: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Value shape varies per stage: either dict[str, str] directly (field name
+    # to path), or dict[str, dict[str, str]] nested by attempt for stages that
+    # can run more than once (search, baseline_evaluation). Serialization is
+    # unaffected: _jsonable already recurses to any depth.
+    artifact_paths: dict[str, dict[str, Any]] = field(default_factory=dict)
     final_decision: Decision | None = None
 
     def __post_init__(self) -> None:

@@ -53,6 +53,10 @@ class GraphState:
     random_seed: int = 42
     # run_model_search requires a SearchConfig whose run_id equals control.run_id.
     search_config: Any = None
+    # Which search attempt this is (1-based). Used to select the per-attempt
+    # config and artifact subdirectory. Not a retry counter: retries_used and
+    # retry_budget live on control and are not duplicated here.
+    attempt: int = 1
 
     # --- Typed boundary objects produced during execution ---
     profile: dict[str, Any] | None = None

@@ -22,17 +22,32 @@ from src.eda.profile import profile_dataframe
 from src.modeling.baseline import evaluate_dummy_baseline
 from src.modeling.decision import decide_model_action
 from src.modeling.evaluation import evaluate_predictions
-from src.modeling.schemas import Decision, SearchStatus
+from src.modeling.schemas import Decision, SearchConfig, SearchStatus
 from src.modeling.search import run_model_search
 from src.orchestration.graph_state import GraphState
 from src.orchestration.state import OrchestrationStage, OrchestrationState
 from src.preprocessing.pipeline import build_preprocessing_pipeline
 
+RETRY_NODE = "retry"
+# Warnings key retained from the Day 14C placeholder so existing readers of
+# control.warnings keep finding retry history under the same key; only the
+# node's behavior changed (it now executes a real retry).
 RETRY_PLACEHOLDER_KEY = "retry_placeholder"
-RETRY_PLACEHOLDER_WARNING = (
-    "RETRY routing was reached, but retry execution is not implemented. "
-    "The run stopped here without re-running search and without consuming a retry."
-)
+
+
+def _attempt_key(state: GraphState) -> str:
+    """Name of the current attempt, used for artifact nesting and directories."""
+    return f"attempt_{state.attempt}"
+
+
+def _attempt_root(state: GraphState) -> Path:
+    """Per-attempt artifact root, so attempts never collide on disk.
+
+    Day 13 functions build their own layout beneath whatever root they are
+    given; inserting one attempt segment above that keeps their path-writing
+    logic untouched.
+    """
+    return Path(state.artifact_root) / _attempt_key(state)
 
 # The single place stage succession is written down. Node bodies reference only
 # their own stage, so adding or reordering a stage never edits a node function.
@@ -129,7 +144,7 @@ def search_node(state: GraphState) -> dict[str, Any]:
             state.y_val,
             state.preprocessor,
             state.search_config,
-            state.artifact_root,
+            _attempt_root(state),
         )
     except Exception as exc:  # noqa: BLE001
         _record_exception(state.control, stage, exc)
@@ -139,14 +154,15 @@ def search_node(state: GraphState) -> dict[str, Any]:
     _record_warnings(state.control, stage, result.warnings)
     _record_errors(state.control, stage, result.errors)
 
-    # Exact field names from SearchResult, registered only when present.
+    # Exact field names from SearchResult, registered only when present, nested
+    # one level deeper by attempt so no attempt overwrites another's evidence.
     paths: dict[str, str] = {}
     if result.prediction_artifact_path is not None:
         paths["prediction_artifact_path"] = str(result.prediction_artifact_path)
     if result.label_artifact_path is not None:
         paths["label_artifact_path"] = str(result.label_artifact_path)
     if paths:
-        state.control.artifact_paths.setdefault(stage.value, {}).update(paths)
+        state.control.artifact_paths.setdefault(stage.value, {})[_attempt_key(state)] = paths
 
     if state.control.can_advance_from(stage) and result.status == SearchStatus.COMPLETED:
         _advance(state.control, stage)
@@ -186,7 +202,7 @@ def baseline_evaluation_node(state: GraphState) -> dict[str, Any]:
         result = evaluate_dummy_baseline(
             state.y_train,
             state.y_val,
-            state.artifact_root,
+            _attempt_root(state),
             state.control.run_id,
             threshold=state.threshold,
             random_seed=state.random_seed,
@@ -200,20 +216,18 @@ def baseline_evaluation_node(state: GraphState) -> dict[str, Any]:
 
     # BaselineResult carries no path fields; these files are written as a side
     # effect. Register the existing paths without recomputing any artifact,
-    # mirroring scripts/run_day13_integration.py.
+    # mirroring scripts/run_day13_integration.py, nested by attempt like search.
     baseline_dir = (
-        Path(state.artifact_root)
+        _attempt_root(state)
         / "agentic_automl"
         / "runs"
         / str(state.control.run_id)
         / "baseline"
     )
-    state.control.artifact_paths.setdefault(stage.value, {}).update(
-        {
-            "labels_path": str(baseline_dir / "baseline_validation_labels.npy"),
-            "probabilities_path": str(baseline_dir / "baseline_validation_probabilities.npy"),
-        }
-    )
+    state.control.artifact_paths.setdefault(stage.value, {})[_attempt_key(state)] = {
+        "labels_path": str(baseline_dir / "baseline_validation_labels.npy"),
+        "probabilities_path": str(baseline_dir / "baseline_validation_probabilities.npy"),
+    }
 
     if state.control.can_advance_from(stage) and result.verified_metrics.valid:
         _advance(state.control, stage)
@@ -246,14 +260,43 @@ def decision_node(state: GraphState) -> dict[str, Any]:
     return {"control": state.control, "decision_result": result, "node_calls": state.node_calls}
 
 
-def retry_placeholder_node(state: GraphState) -> dict[str, Any]:
-    """Record that RETRY was reached without executing a retry.
+def retry_node(state: GraphState) -> dict[str, Any]:
+    """Consume one retry and prepare an escalated configuration for search.
 
-    Calls no Day 13 function, re-runs nothing, and deliberately leaves
-    ``retries_used`` untouched.
+    Calls no Day 13 function itself; it only prepares state so search_node runs
+    again. This is the ONLY place in the codebase that increments
+    ``retries_used``.
     """
-    state.node_calls.append(RETRY_PLACEHOLDER_KEY)
-    state.control.warnings.setdefault(RETRY_PLACEHOLDER_KEY, []).append(
-        RETRY_PLACEHOLDER_WARNING
+    state.node_calls.append(RETRY_NODE)
+    state.control.retries_used += 1
+    state.attempt += 1
+
+    # Escalation policy below is a placeholder proving the retry-loop mechanism,
+    # not a considered modeling policy — the same status the narrow lrl1/small-
+    # budget configs already hold in scripts/run_day13_integration.py and the
+    # test fixtures ("intentionally small", integration_validation_only). A real
+    # policy (which estimators, how much budget, informed by the failed
+    # attempt's evidence) is future work.
+    previous = state.search_config
+    allowlist = list(previous.estimator_allowlist)
+    if "rf" not in allowlist:
+        allowlist.append("rf")
+    state.search_config = SearchConfig(
+        task=previous.task,
+        primary_metric=previous.primary_metric,
+        time_budget_seconds=previous.time_budget_seconds + 1.0,
+        estimator_allowlist=allowlist,
+        random_seed=previous.random_seed,
+        run_id=previous.run_id,
     )
-    return {"control": state.control, "node_calls": state.node_calls}
+
+    state.control.warnings.setdefault(RETRY_PLACEHOLDER_KEY, []).append(
+        "RETRY decision received: consumed one retry, escalated the search "
+        f"configuration, and starting attempt {state.attempt}."
+    )
+    return {
+        "control": state.control,
+        "attempt": state.attempt,
+        "search_config": state.search_config,
+        "node_calls": state.node_calls,
+    }

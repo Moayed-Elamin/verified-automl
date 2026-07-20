@@ -52,6 +52,7 @@ def test_transient_fields_default_sensibly() -> None:
     assert state.baseline_result is None
     assert state.decision_result is None
     assert state.node_calls == []
+    assert state.attempt == 1
     assert state.primary_metric is MetricName.ROC_AUC
     assert state.minimum_improvement == 0.0
     assert state.threshold == 0.5
