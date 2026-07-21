@@ -6,4 +6,6 @@ __pycache__/
 .claude/settings.local.json
 /artifacts/agentic_automl/runs/
 graphify-out/
+/experiments/telco_mechanism_test/telco_churn.csv
+/experiments/telco_mechanism_test/artifacts/
 *.parquet
