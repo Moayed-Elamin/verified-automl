@@ -8,4 +8,6 @@ __pycache__/
 graphify-out/
 /experiments/telco_mechanism_test/telco_churn.csv
 /experiments/telco_mechanism_test/artifacts/
+/experiments/bank_mechanism_test/bank_churn.csv
+/experiments/bank_mechanism_test/artifacts/
 *.parquet
