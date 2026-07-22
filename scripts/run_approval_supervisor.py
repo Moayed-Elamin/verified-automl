@@ -37,6 +37,7 @@ from scripts.run_orchestration_graph import (
 )
 from src.agents.approvals import (
     APPROVAL_GATE_NODE,
+    APPROVAL_REQUEST_NODE,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResponse,
@@ -53,9 +54,16 @@ from src.agents.supervisor import (
 )
 from src.modeling.schemas import MetricName, SearchConfig
 from src.orchestration.graph_state import GraphState
+from src.orchestration.nodes import RETRY_NODE
 from src.orchestration.state import OrchestrationStage, OrchestrationState
 
 SUMMARY_FILENAME = "approval_summary.json"
+_ATTEMPT_STAGE_NODES = (
+    OrchestrationStage.SEARCH.value,
+    OrchestrationStage.CANDIDATE_EVALUATION.value,
+    OrchestrationStage.BASELINE_EVALUATION.value,
+    OrchestrationStage.DECISION.value,
+)
 
 
 def _generate_run_id() -> str:
@@ -130,6 +138,7 @@ class ApprovalSupervisorSession:
         self._started = False
         self._terminal = False
         self._runtime_warnings: list[str] = []
+        self._attempt_records: dict[int, dict[str, Any]] = {}
 
     def start(self) -> ApprovalRunEvent:
         """Start once and return either the first interrupt or a terminal result."""
@@ -174,6 +183,7 @@ class ApprovalSupervisorSession:
                 raise RuntimeError("interrupted graph did not retain a typed request.")
             if len(interrupts) != 1 or interrupts[0].value != pending.to_dict():
                 raise RuntimeError("interrupt payload does not match pending approval.")
+            self._capture_attempt_records(result)
             return ApprovalRunEvent(
                 run_id=self.run_id,
                 status=ApprovalRunStatus.AWAITING_APPROVAL,
@@ -196,6 +206,10 @@ class ApprovalSupervisorSession:
     ) -> ApprovalRunEvent:
         if self._terminal:
             raise RuntimeError("approval session attempted to finalize more than once.")
+        self._capture_attempt_records(
+            evidence,
+            uncaught_exception=uncaught_exception,
+        )
         summary = self._build_summary(evidence, uncaught_exception=uncaught_exception)
         summary_dir = _summary_directory(self.artifact_root, self.run_id)
         summary_path = summary_dir / SUMMARY_FILENAME
@@ -210,6 +224,127 @@ class ApprovalSupervisorSession:
         else:
             status = ApprovalRunStatus.COMPLETED
         return ApprovalRunEvent(run_id=self.run_id, status=status, summary=summary)
+
+    def _capture_attempt_records(
+        self,
+        evidence: GraphState | Mapping[str, Any],
+        *,
+        uncaught_exception: Exception | None = None,
+    ) -> None:
+        """Freeze evidence for approved attempts before mutable state advances."""
+        control = _result_value(evidence, "control")
+        node_calls = [str(item) for item in _result_value(evidence, "node_calls", [])]
+        approval_history = list(_result_value(evidence, "approval_history", []))
+        gate_indexes = [
+            index
+            for index, node_name in enumerate(node_calls)
+            if node_name == APPROVAL_GATE_NODE
+        ]
+
+        for history_index, approval_record in enumerate(approval_history):
+            attempt = int(approval_record.request.attempt)
+            if (
+                attempt in self._attempt_records
+                or approval_record.status is not ApprovalStatus.APPROVED
+                or history_index >= len(gate_indexes)
+            ):
+                continue
+
+            start = gate_indexes[history_index] + 1
+            end = len(node_calls)
+            for index in range(start, len(node_calls)):
+                if node_calls[index] in (
+                    RETRY_NODE,
+                    APPROVAL_REQUEST_NODE,
+                    APPROVAL_GATE_NODE,
+                ):
+                    end = index
+                    break
+            attempt_calls = [
+                node_name
+                for node_name in node_calls[start:end]
+                if node_name in _ATTEMPT_STAGE_NODES
+            ]
+            if not attempt_calls:
+                continue
+
+            stage_errors = {
+                node_name: list(control.error_state[node_name])
+                for node_name in attempt_calls
+                if control.error_state.get(node_name)
+            }
+            attempt_key = f"attempt_{attempt}"
+            artifact_paths = {
+                stage: dict(control.artifact_paths.get(stage, {}).get(attempt_key, {}))
+                for stage in (
+                    OrchestrationStage.SEARCH.value,
+                    OrchestrationStage.BASELINE_EVALUATION.value,
+                )
+                if control.artifact_paths.get(stage, {}).get(attempt_key)
+            }
+            search_result = _result_value(evidence, "search_result")
+            candidate_evaluation = _result_value(evidence, "candidate_evaluation")
+            baseline_result = _result_value(evidence, "baseline_result")
+            decision_result = _result_value(evidence, "decision_result")
+
+            search_available = (
+                OrchestrationStage.SEARCH.value in attempt_calls
+                and OrchestrationStage.SEARCH.value not in stage_errors
+                and OrchestrationStage.SEARCH.value in artifact_paths
+            )
+            candidate_available = (
+                OrchestrationStage.CANDIDATE_EVALUATION.value in attempt_calls
+                and OrchestrationStage.CANDIDATE_EVALUATION.value not in stage_errors
+                and OrchestrationStage.BASELINE_EVALUATION.value in attempt_calls
+            )
+            baseline_available = (
+                OrchestrationStage.BASELINE_EVALUATION.value in attempt_calls
+                and OrchestrationStage.BASELINE_EVALUATION.value not in stage_errors
+                and OrchestrationStage.DECISION.value in attempt_calls
+            )
+            decision_available = (
+                OrchestrationStage.DECISION.value in attempt_calls
+                and OrchestrationStage.DECISION.value not in stage_errors
+                and decision_result is not None
+            )
+            if uncaught_exception is not None:
+                stage_errors.setdefault(
+                    "uncaught_exception",
+                    [
+                        f"{type(uncaught_exception).__name__}: "
+                        f"{str(uncaught_exception)}"
+                    ],
+                )
+
+            record = {
+                "attempt": attempt,
+                "status": (
+                    "failed"
+                    if stage_errors or not decision_available
+                    else "completed"
+                ),
+                "approval_status": approval_record.status,
+                "search_configuration": (
+                    approval_record.request.evidence.search_configuration
+                ),
+                "node_calls": attempt_calls,
+                "search_result": search_result if search_available else None,
+                "candidate_evaluation": (
+                    candidate_evaluation if candidate_available else None
+                ),
+                "baseline_result": baseline_result if baseline_available else None,
+                "decision_result": decision_result if decision_available else None,
+                "warnings": (
+                    {
+                        OrchestrationStage.SEARCH.value: list(search_result.warnings)
+                    }
+                    if search_available and search_result.warnings
+                    else {}
+                ),
+                "errors": stage_errors,
+                "artifact_paths": artifact_paths,
+            }
+            self._attempt_records[attempt] = _jsonable(record)
 
     def _build_summary(
         self,
@@ -250,6 +385,10 @@ class ApprovalSupervisorSession:
             "approval_audit": approval_audit,
             "approval_request_count": len(approval_audit.records),
             "approval_response_count": len(approval_audit.records),
+            "attempt_records": [
+                self._attempt_records[attempt]
+                for attempt in sorted(self._attempt_records)
+            ],
             "checkpoint": {
                 "type": "InMemorySaver",
                 "thread_id": self.run_id,

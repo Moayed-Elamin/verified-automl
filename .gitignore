@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 .claude/settings.local.json
 /artifacts/agentic_automl/runs/
+/artifacts/agentic_automl/mlflow/
 graphify-out/
 .langgraph_api/
 /experiments/telco_mechanism_test/telco_churn.csv
@@ -12,3 +13,5 @@ graphify-out/
 /experiments/bank_mechanism_test/bank_churn.csv
 /experiments/bank_mechanism_test/artifacts/
 *.parquet
+# Added by code-review-graph
+.code-review-graph/

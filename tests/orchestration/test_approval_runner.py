@@ -63,6 +63,25 @@ def test_approved_session_persists_json_safe_authoritative_summary(
     assert summary["final_decision"] == "ACCEPT"
     assert summary["approval_request_count"] == 1
     assert summary["approval_response_count"] == 1
+    assert len(summary["attempt_records"]) == 1
+    attempt = summary["attempt_records"][0]
+    assert attempt["attempt"] == 1
+    assert attempt["status"] == "completed"
+    assert attempt["approval_status"] == "approved"
+    assert attempt["search_configuration"]["run_id"] == session.run_id
+    assert attempt["node_calls"] == [
+        "search",
+        "candidate_evaluation",
+        "baseline_evaluation",
+        "decision",
+    ]
+    assert attempt["candidate_evaluation"]["roc_auc"] == summary[
+        "candidate_evaluation"
+    ]["roc_auc"]
+    assert attempt["baseline_result"]["verified_metrics"]["roc_auc"] == summary[
+        "baseline_result"
+    ]["verified_metrics"]["roc_auc"]
+    assert attempt["decision_result"] == summary["decision_result"]
     assert summary["checkpoint"] == {
         "type": "InMemorySaver",
         "thread_id": session.run_id,
@@ -120,6 +139,7 @@ def test_rejected_session_writes_once_without_training_or_decision(tmp_path) -> 
     assert final.summary["candidate_evaluation"] is None
     assert final.summary["baseline_result"] is None
     assert final.summary["decision_result"] is None
+    assert final.summary["attempt_records"] == []
     assert _summary_path(artifact_root, session.run_id).exists()
     with pytest.raises(RuntimeError, match="terminated"):
         session.resume(_response(first, "reject"))
@@ -225,6 +245,17 @@ def test_retry_requires_a_second_approval_and_preserves_attempt_artifacts(
     assert summary["attempt_count"] == 2
     assert summary["retries_used"] == 1
     assert summary["approval_request_count"] == 2
+    assert [item["attempt"] for item in summary["attempt_records"]] == [1, 2]
+    first_attempt, second_attempt = summary["attempt_records"]
+    assert first_attempt["decision_result"]["decision"] == "RETRY"
+    assert first_attempt["candidate_evaluation"]["roc_auc"] is not None
+    assert first_attempt["baseline_result"]["verified_metrics"]["roc_auc"] is not None
+    assert first_attempt["search_configuration"]["time_budget_seconds"] == 1.0
+    assert second_attempt["search_configuration"]["time_budget_seconds"] == 2.0
+    assert second_attempt["search_configuration"]["estimator_allowlist"] == [
+        "lrl1",
+        "rf",
+    ]
     assert [
         item["request"]["attempt"] for item in summary["approval_audit"]["records"]
     ] == [1, 2]
@@ -281,9 +312,84 @@ def test_uncaught_graph_error_persists_failed_summary(tmp_path) -> None:
         "type": "RuntimeError",
         "message": "forced crash",
     }
+    assert event.summary["attempt_records"] == []
     assert json.loads(
         _summary_path(artifact_root, session.run_id).read_text(encoding="utf-8")
     ) == event.summary
+
+
+def test_uncaught_error_after_training_preserves_reached_attempt_evidence(
+    tmp_path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    session = create_approval_supervisor_session(
+        artifact_root=artifact_root,
+        run_id="day20a-post-training-crash",
+        time_budget_seconds=1,
+    )
+    first = session.start()
+    compiled_graph = session.graph
+
+    class RaiseAfterCompletedInvoke:
+        def get_state(self, config):
+            return compiled_graph.get_state(config)
+
+        def invoke(self, value, config):
+            compiled_graph.invoke(value, config=config)
+            raise RuntimeError("forced post-training crash")
+
+    session.graph = RaiseAfterCompletedInvoke()
+    final = session.resume(_response(first, "approve"))
+
+    assert final.status is ApprovalRunStatus.FAILED
+    assert final.summary["execution_outcome"] == "uncaught_exception"
+    assert final.summary["final_decision"] is None
+    assert len(final.summary["attempt_records"]) == 1
+    attempt = final.summary["attempt_records"][0]
+    assert attempt["status"] == "failed"
+    assert attempt["node_calls"] == [
+        "search",
+        "candidate_evaluation",
+        "baseline_evaluation",
+        "decision",
+    ]
+    assert attempt["search_result"] is not None
+    assert attempt["candidate_evaluation"] is not None
+    assert attempt["baseline_result"] is not None
+    assert attempt["decision_result"]["decision"] == "ACCEPT"
+    assert attempt["errors"]["uncaught_exception"] == [
+        "RuntimeError: forced post-training crash"
+    ]
+
+
+def test_node_failed_attempt_records_only_reached_evidence(tmp_path) -> None:
+    artifact_root = tmp_path / "artifacts"
+    session = create_approval_supervisor_session(
+        artifact_root=artifact_root,
+        run_id="day20a-attempt-failure",
+        time_budget_seconds=1,
+    )
+    first = session.start()
+
+    with patch(
+        "src.orchestration.nodes.run_model_search",
+        side_effect=RuntimeError("forced search failure"),
+    ):
+        final = session.resume(_response(first, "approve"))
+
+    assert final.status is ApprovalRunStatus.FAILED
+    assert len(final.summary["attempt_records"]) == 1
+    attempt = final.summary["attempt_records"][0]
+    assert attempt["status"] == "failed"
+    assert attempt["node_calls"] == ["search"]
+    assert attempt["search_result"] is None
+    assert attempt["candidate_evaluation"] is None
+    assert attempt["baseline_result"] is None
+    assert attempt["decision_result"] is None
+    assert attempt["artifact_paths"] == {}
+    assert attempt["errors"]["search"] == [
+        "search stage raised RuntimeError: forced search failure"
+    ]
 
 
 def test_existing_evidence_and_invalid_inputs_fail_before_graph_build(tmp_path) -> None:
