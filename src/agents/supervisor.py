@@ -7,6 +7,14 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from src.agents.approvals import (
+    APPROVAL_GATE_NODE,
+    APPROVAL_REQUEST_NODE,
+    ApprovalStatus,
+    approval_gate_node,
+    approval_request_node,
+    route_after_approval_gate,
+)
 from src.agents.contracts import (
     AgentHandoff,
     AgentRole,
@@ -115,8 +123,16 @@ def route_from_supervisor(state: GraphState) -> str:
     return "end"
 
 
-def build_supervisor_graph():
-    """Compile the parent graph with four directly registered role subgraphs."""
+def _route_from_approval_supervisor(state: GraphState) -> str:
+    """Insert approval only at the Training entry stage."""
+    route = route_from_supervisor(state)
+    if route == AgentRole.TRAINING.value:
+        return APPROVAL_REQUEST_NODE
+    return route
+
+
+def _compile_supervisor_graph(*, checkpointer=None, require_approval: bool = False):
+    """Compile the shared supervisor topology with optional Training approval."""
     builder = StateGraph(GraphState)
     builder.add_node(SUPERVISOR_NODE, _supervisor_node)
     builder.add_node(AgentRole.DATA.value, build_data_subgraph())
@@ -124,15 +140,22 @@ def build_supervisor_graph():
     builder.add_node(AgentRole.TRAINING.value, build_training_subgraph())
     builder.add_node(AgentRole.EVALUATION.value, build_evaluation_subgraph())
     builder.add_node(RETRY_NODE, retry_node)
+    if require_approval:
+        builder.add_node(APPROVAL_REQUEST_NODE, approval_request_node)
+        builder.add_node(APPROVAL_GATE_NODE, approval_gate_node)
 
     builder.add_edge(START, SUPERVISOR_NODE)
     builder.add_conditional_edges(
         SUPERVISOR_NODE,
-        route_from_supervisor,
+        _route_from_approval_supervisor if require_approval else route_from_supervisor,
         {
             AgentRole.DATA.value: AgentRole.DATA.value,
             AgentRole.FEATURE.value: AgentRole.FEATURE.value,
-            AgentRole.TRAINING.value: AgentRole.TRAINING.value,
+            **(
+                {APPROVAL_REQUEST_NODE: APPROVAL_REQUEST_NODE}
+                if require_approval
+                else {AgentRole.TRAINING.value: AgentRole.TRAINING.value}
+            ),
             AgentRole.EVALUATION.value: AgentRole.EVALUATION.value,
             RETRY_NODE: RETRY_NODE,
             "end": END,
@@ -142,10 +165,34 @@ def build_supervisor_graph():
     builder.add_edge(AgentRole.FEATURE.value, SUPERVISOR_NODE)
     builder.add_edge(AgentRole.TRAINING.value, SUPERVISOR_NODE)
     builder.add_edge(AgentRole.EVALUATION.value, SUPERVISOR_NODE)
-    builder.add_edge(RETRY_NODE, AgentRole.TRAINING.value)
+    if require_approval:
+        builder.add_edge(RETRY_NODE, APPROVAL_REQUEST_NODE)
+        builder.add_edge(APPROVAL_REQUEST_NODE, APPROVAL_GATE_NODE)
+        builder.add_conditional_edges(
+            APPROVAL_GATE_NODE,
+            route_after_approval_gate,
+            {"training": AgentRole.TRAINING.value, "end": END},
+        )
+    else:
+        builder.add_edge(RETRY_NODE, AgentRole.TRAINING.value)
 
-    return builder.compile().with_config(
+    return builder.compile(checkpointer=checkpointer).with_config(
         recursion_limit=SUPERVISOR_RECURSION_LIMIT
+    )
+
+
+def build_supervisor_graph():
+    """Compile the original parent graph without human approval."""
+    return _compile_supervisor_graph()
+
+
+def build_approval_supervisor_graph(checkpointer):
+    """Compile the parent graph with approval before every Training attempt."""
+    if checkpointer is None:
+        raise ValueError("approval supervisor requires a checkpointer.")
+    return _compile_supervisor_graph(
+        checkpointer=checkpointer,
+        require_approval=True,
     )
 
 
@@ -153,6 +200,14 @@ def _result_value(result: GraphState | Mapping[str, Any], key: str) -> Any:
     if isinstance(result, Mapping):
         return result[key]
     return getattr(result, key)
+
+
+def _optional_result_value(
+    result: GraphState | Mapping[str, Any], key: str, default: Any
+) -> Any:
+    if isinstance(result, Mapping):
+        return result.get(key, default)
+    return getattr(result, key, default)
 
 
 def _segment_calls(node_calls: list[str]) -> list[tuple[AgentRole, int, list[str], bool]]:
@@ -251,6 +306,14 @@ def build_agent_handoff_audit(
     elif (
         control.current_stage is OrchestrationStage.FINALIZED
         and control.final_decision in (Decision.ACCEPT, Decision.STOP)
+    ):
+        status = SupervisorStatus.COMPLETED
+    elif (
+        control.current_stage is OrchestrationStage.FINALIZED
+        and control.final_decision is None
+        and _optional_result_value(result, "approval_history", [])
+        and _optional_result_value(result, "approval_history", [])[-1].status
+        is ApprovalStatus.REJECTED
     ):
         status = SupervisorStatus.COMPLETED
     else:

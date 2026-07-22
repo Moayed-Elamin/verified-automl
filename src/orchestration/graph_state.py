@@ -72,5 +72,11 @@ class GraphState:
     decision_result: Any = None
 
     # --- Observability ---
+    # Optional Day 20A human-approval state. Existing graphs leave both empty.
+    # Runtime types are enforced by the approval boundary. Keeping these as Any
+    # avoids reversing the orchestration -> agent package dependency direction.
+    pending_approval: Any = None
+    approval_history: list[Any] = field(default_factory=list)
+
     # Records each node invocation so a test can prove search ran exactly once.
     node_calls: list[str] = field(default_factory=list)
