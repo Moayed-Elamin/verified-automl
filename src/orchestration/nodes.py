@@ -18,6 +18,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from src.eda.profile import profile_dataframe
 from src.modeling.baseline import evaluate_dummy_baseline
 from src.modeling.decision import decide_model_action
@@ -53,6 +55,7 @@ def _attempt_root(state: GraphState) -> Path:
 # their own stage, so adding or reordering a stage never edits a node function.
 _STAGE_ORDER: tuple[OrchestrationStage, ...] = (
     OrchestrationStage.PROFILE,
+    OrchestrationStage.FEATURE_ENGINEERING,
     OrchestrationStage.PREPROCESS,
     OrchestrationStage.SEARCH,
     OrchestrationStage.CANDIDATE_EVALUATION,
@@ -108,6 +111,125 @@ def profile_node(state: GraphState) -> dict[str, Any]:
     if state.control.can_advance_from(stage):
         _advance(state.control, stage)
     return {"control": state.control, "profile": profile, "node_calls": state.node_calls}
+
+
+def feature_node(state: GraphState) -> dict[str, Any]:
+    """Apply profile-flagged feature engineering to train and validation data."""
+    stage = OrchestrationStage.FEATURE_ENGINEERING
+    state.node_calls.append(stage.value)
+
+    try:
+        train = state.X_train.copy()
+        validation = state.X_val.copy()
+        common_columns = set(train.columns) & set(validation.columns)
+
+        temporal_facts = state.profile.get("temporal_facts", {})
+        date_like_columns = set(temporal_facts.get("datetime_columns", {}))
+        date_like_columns.update(temporal_facts.get("parseable_date_columns", {}))
+
+        recency_columns: list[str] = []
+        for candidate in temporal_facts.get("recency_feature_candidates", []):
+            column = candidate["column"]
+            if (
+                column in common_columns
+                and column in date_like_columns
+                and column not in recency_columns
+            ):
+                recency_columns.append(column)
+
+        if recency_columns and state.reference_date is None:
+            _record_errors(
+                state.control,
+                stage,
+                [
+                    "reference_date is required for feature_engineering when "
+                    "recency-feature candidates are present."
+                ],
+            )
+            return {"control": state.control, "node_calls": state.node_calls}
+
+        profile_columns = state.profile["columns"]
+        correlated_pairs: list[tuple[str, str]] = []
+        columns_to_drop: set[str] = set()
+        for pair in state.profile.get("high_correlation_pairs", []):
+            column_a = pair["column_a"]
+            column_b = pair["column_b"]
+            if column_a not in common_columns or column_b not in common_columns:
+                continue
+
+            correlated_pairs.append((column_a, column_b))
+            missing_a = profile_columns[column_a]["missing_count"]
+            missing_b = profile_columns[column_b]["missing_count"]
+            if missing_a > missing_b:
+                columns_to_drop.add(column_a)
+            elif missing_b > missing_a:
+                columns_to_drop.add(column_b)
+            else:
+                columns_to_drop.add(min(column_a, column_b))
+
+        conflicting_pairs = [
+            (column_a, column_b)
+            for column_a, column_b in correlated_pairs
+            if column_a in columns_to_drop and column_b in columns_to_drop
+        ]
+        if conflicting_pairs:
+            formatted = ", ".join(
+                f"({column_a}, {column_b})" for column_a, column_b in conflicting_pairs
+            )
+            raise ValueError(
+                "correlation pruning choices would drop both columns from "
+                f"flagged pair(s): {formatted}"
+            )
+
+        if recency_columns:
+            reference_date = pd.Timestamp(state.reference_date)
+            if pd.isna(reference_date):
+                raise ValueError("reference_date must be a valid date or datetime value")
+
+            derived_names = {
+                column: f"days_since_{column}" for column in recency_columns
+            }
+            collisions = sorted(
+                derived
+                for derived in derived_names.values()
+                if derived in train.columns or derived in validation.columns
+            )
+            if collisions:
+                raise ValueError(
+                    "recency feature name(s) already exist: " + ", ".join(collisions)
+                )
+
+            for column, derived in derived_names.items():
+                train[derived] = (
+                    reference_date - pd.to_datetime(train[column], errors="coerce")
+                ).dt.days
+                validation[derived] = (
+                    reference_date - pd.to_datetime(validation[column], errors="coerce")
+                ).dt.days
+            columns_to_drop.update(recency_columns)
+
+        if columns_to_drop:
+            ordered_drop = sorted(columns_to_drop)
+            train = train.drop(columns=ordered_drop)
+            validation = validation.drop(columns=ordered_drop)
+
+        profile = profile_dataframe(train)
+    except Exception as exc:  # noqa: BLE001
+        _record_exception(state.control, stage, exc)
+        return {"control": state.control, "node_calls": state.node_calls}
+
+    state.X_train = train
+    state.X_val = validation
+    state.profile = profile
+    if state.control.can_advance_from(stage):
+        _advance(state.control, stage)
+    return {
+        "control": state.control,
+        "X_train": train,
+        "X_val": validation,
+        "profile": profile,
+        "node_calls": state.node_calls,
+    }
 
 
 def preprocess_node(state: GraphState) -> dict[str, Any]:

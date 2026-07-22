@@ -38,6 +38,7 @@ def test_transient_fields_default_sensibly() -> None:
 
     assert state.raw_df is None
     assert state.target_col is None
+    assert state.reference_date is None
     assert state.X_train is None
     assert state.y_train is None
     assert state.X_val is None

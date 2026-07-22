@@ -1,6 +1,6 @@
-"""LangGraph wiring for the Day 13 modeling stages.
+"""LangGraph wiring for the deterministic modeling stages.
 
-The graph is linear through the six real stages, with one conditional edge after
+The graph is linear through the seven real stages, with one conditional edge after
 the decision stage. A RETRY decision routes to ``retry``, which consumes one
 retry, escalates the search configuration, and loops back to ``search``.
 
@@ -23,6 +23,7 @@ from src.orchestration.nodes import (
     baseline_evaluation_node,
     candidate_evaluation_node,
     decision_node,
+    feature_node,
     preprocess_node,
     profile_node,
     retry_node,
@@ -30,7 +31,7 @@ from src.orchestration.nodes import (
 )
 
 # Hard superstep ceiling baked into the compiled graph. One full first pass is
-# 6 supersteps and each retry cycle adds 5 (retry, search, candidate_evaluation,
+# 7 supersteps and each retry cycle adds 5 (retry, search, candidate_evaluation,
 # baseline_evaluation, decision), so 25 accommodates a retry_budget of 3 with
 # headroom while still tripping quickly on a runaway loop.
 GRAPH_RECURSION_LIMIT = 25
@@ -48,6 +49,7 @@ def build_graph():
     builder = StateGraph(GraphState)
 
     builder.add_node("profile", profile_node)
+    builder.add_node("feature_engineering", feature_node)
     builder.add_node("preprocess", preprocess_node)
     builder.add_node("search", search_node)
     builder.add_node("candidate_evaluation", candidate_evaluation_node)
@@ -56,7 +58,8 @@ def build_graph():
     builder.add_node(RETRY_NODE, retry_node)
 
     builder.add_edge(START, "profile")
-    builder.add_edge("profile", "preprocess")
+    builder.add_edge("profile", "feature_engineering")
+    builder.add_edge("feature_engineering", "preprocess")
     builder.add_edge("preprocess", "search")
     builder.add_edge("search", "candidate_evaluation")
     builder.add_edge("candidate_evaluation", "baseline_evaluation")

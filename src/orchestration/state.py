@@ -19,6 +19,7 @@ class OrchestrationStage(str, Enum):
     """Stages a run may occupy, as fixed by the Day 14A contract."""
 
     PROFILE = "profile"
+    FEATURE_ENGINEERING = "feature_engineering"
     PREPROCESS = "preprocess"
     SEARCH = "search"
     CANDIDATE_EVALUATION = "candidate_evaluation"

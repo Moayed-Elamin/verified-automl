@@ -6,6 +6,8 @@ import tempfile
 import warnings
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from src.modeling.schemas import Decision, MetricName
@@ -14,6 +16,7 @@ from src.orchestration.nodes import (
     baseline_evaluation_node,
     candidate_evaluation_node,
     decision_node,
+    feature_node,
     preprocess_node,
     profile_node,
     retry_node,
@@ -32,8 +35,9 @@ def artifact_root():
 
 
 def _run_through_search(state):
-    """Drive profile -> preprocess -> search, bounded and quiet."""
+    """Drive profile -> feature engineering -> preprocess -> search."""
     profile_node(state)
+    feature_node(state)
     preprocess_node(state)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -49,7 +53,7 @@ def test_profile_node_advances_and_stores_profile(separable_frame, artifact_root
 
     result = profile_node(state)
 
-    assert state.control.current_stage is OrchestrationStage.PREPROCESS
+    assert state.control.current_stage is OrchestrationStage.FEATURE_ENGINEERING
     assert isinstance(result["profile"], dict)
     assert state.control.error_state == {}
 
@@ -66,12 +70,163 @@ def test_profile_node_records_one_error_and_does_not_raise() -> None:
     assert broken.control.can_advance_from(OrchestrationStage.PROFILE) is False
 
 
+# --- feature engineering --------------------------------------------------
+
+
+def _make_feature_state(
+    raw_df: pd.DataFrame,
+    X_train: pd.DataFrame,
+    X_val: pd.DataFrame,
+    *,
+    reference_date=None,
+    run_id: str = "node-feature",
+) -> GraphState:
+    return GraphState(
+        control=make_control(run_id),
+        raw_df=raw_df,
+        target_col=TARGET_COL,
+        reference_date=reference_date,
+        X_train=X_train,
+        X_val=X_val,
+    )
+
+
+def test_feature_node_prunes_column_with_more_missing_values() -> None:
+    beta = np.arange(12, dtype=float)
+    alpha = beta.copy()
+    alpha[[1, 7]] = np.nan
+    raw_df = pd.DataFrame(
+        {
+            "alpha": alpha,
+            "beta": beta,
+            "unflagged": [4, 1, 8, 0, 6, 3, 10, 2, 11, 5, 9, 7],
+            TARGET_COL: np.tile([0, 1], 6),
+        }
+    )
+    features = raw_df.drop(columns=[TARGET_COL])
+    state = _make_feature_state(raw_df, features.iloc[:8], features.iloc[8:])
+    profile_node(state)
+
+    feature_node(state)
+
+    assert "alpha" not in state.X_train
+    assert "alpha" not in state.X_val
+    assert "beta" in state.X_train
+    assert "unflagged" in state.X_train
+    assert state.control.current_stage is OrchestrationStage.PREPROCESS
+    assert "alpha" not in state.profile["columns"]
+
+
+def test_feature_node_uses_alphabetical_tiebreaker() -> None:
+    raw_df = pd.DataFrame(
+        {
+            "alpha": np.arange(10, dtype=float),
+            "beta": np.arange(10, dtype=float),
+            TARGET_COL: np.tile([0, 1], 5),
+        }
+    )
+    features = raw_df.drop(columns=[TARGET_COL])
+    state = _make_feature_state(raw_df, features.iloc[:6], features.iloc[6:])
+    profile_node(state)
+
+    feature_node(state)
+
+    assert "alpha" not in state.X_train
+    assert "beta" in state.X_train
+    assert state.control.error_state == {}
+
+
+def test_feature_node_derives_recency_and_drops_original_datetime() -> None:
+    raw_df = pd.DataFrame(
+        {
+            "last_login_date": pd.to_datetime(
+                ["2024-01-10", "2024-01-08", None, "2024-01-11"]
+            ),
+            "amount": [10.0, 20.0, 30.0, 40.0],
+            TARGET_COL: [0, 1, 0, 1],
+        }
+    )
+    features = raw_df.drop(columns=[TARGET_COL])
+    state = _make_feature_state(
+        raw_df,
+        features.iloc[:3],
+        features.iloc[3:],
+        reference_date="2024-01-12",
+    )
+    profile_node(state)
+
+    feature_node(state)
+
+    assert "last_login_date" not in state.X_train
+    assert "last_login_date" not in state.X_val
+    assert state.X_train["days_since_last_login_date"].iloc[:2].tolist() == [2.0, 4.0]
+    assert pd.isna(state.X_train["days_since_last_login_date"].iloc[2])
+    assert state.X_val["days_since_last_login_date"].tolist() == [1]
+    assert "days_since_last_login_date" in state.profile["columns"]
+    assert state.control.current_stage is OrchestrationStage.PREPROCESS
+
+    preprocess_node(state)
+
+    assert "days_since_last_login_date" in state.preprocessing_decisions
+    assert "last_login_date" not in state.preprocessing_decisions
+    assert state.control.current_stage is OrchestrationStage.SEARCH
+
+
+def test_feature_node_requires_reference_date_without_advancing() -> None:
+    raw_df = pd.DataFrame(
+        {
+            "last_login_date": pd.to_datetime(["2024-01-10", "2024-01-11"]),
+            TARGET_COL: [0, 1],
+        }
+    )
+    features = raw_df.drop(columns=[TARGET_COL])
+    state = _make_feature_state(raw_df, features.iloc[:1], features.iloc[1:])
+    original_train = state.X_train.copy()
+    original_val = state.X_val.copy()
+    profile_node(state)
+
+    feature_node(state)
+
+    assert state.control.current_stage is OrchestrationStage.FEATURE_ENGINEERING
+    assert set(state.control.error_state) == {"feature_engineering"}
+    assert len(state.control.error_state["feature_engineering"]) == 1
+    assert "reference_date is required" in state.control.error_state["feature_engineering"][0]
+    pd.testing.assert_frame_equal(state.X_train, original_train)
+    pd.testing.assert_frame_equal(state.X_val, original_val)
+
+
+def test_feature_node_rejects_overlapping_pair_drop_conflict_atomically() -> None:
+    features = pd.DataFrame(
+        {
+            "alpha": [1.0, 2.0, 3.0],
+            "beta": [1.0, 2.0, 3.0],
+            "gamma": [1.0, 2.0, 3.0],
+        }
+    )
+    raw_df = features.assign(**{TARGET_COL: [0, 1, 0]})
+    state = _make_feature_state(raw_df, features.copy(), features.copy())
+    profile_node(state)
+    state.profile["high_correlation_pairs"] = [
+        {"column_a": "alpha", "column_b": "beta", "spearman_corr": 1.0},
+        {"column_a": "beta", "column_b": "gamma", "spearman_corr": 1.0},
+    ]
+    original_train = state.X_train.copy()
+
+    feature_node(state)
+
+    assert state.control.current_stage is OrchestrationStage.FEATURE_ENGINEERING
+    assert len(state.control.error_state["feature_engineering"]) == 1
+    assert "drop both columns" in state.control.error_state["feature_engineering"][0]
+    pd.testing.assert_frame_equal(state.X_train, original_train)
+
+
 # --- preprocess ------------------------------------------------------------
 
 
 def test_preprocess_node_advances_and_stores_decisions(separable_frame, artifact_root) -> None:
     state = make_graph_state(separable_frame, artifact_root, "node-preprocess")
     profile_node(state)
+    feature_node(state)
 
     result = preprocess_node(state)
 
@@ -114,6 +269,7 @@ def test_search_node_registers_exact_artifact_keys(separable_frame, artifact_roo
 def test_search_node_records_one_error_on_failure(separable_frame, artifact_root) -> None:
     state = make_graph_state(separable_frame, artifact_root, "node-search-fail")
     profile_node(state)
+    feature_node(state)
     preprocess_node(state)
     state.X_train = None  # forces run_model_search to raise
 

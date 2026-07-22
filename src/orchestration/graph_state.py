@@ -13,6 +13,7 @@ a Day 13 signature needs that already lives there (``run_id``, ``current_stage``
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 
 from src.modeling.schemas import (
@@ -35,6 +36,9 @@ class GraphState:
     # profile_dataframe(df, target_col); build_preprocessing_pipeline(profile, target_col)
     raw_df: Any = None
     target_col: str | None = None
+    # Recency features must use an explicit run input, never wall-clock time or
+    # a timestamp inferred from the dataset.
+    reference_date: date | datetime | str | None = None
     # run_model_search(X_train, y_train, X_val, y_val, ...) and
     # evaluate_dummy_baseline(y_train, y_val, ...) take the splits explicitly.
     X_train: Any = None

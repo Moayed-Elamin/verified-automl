@@ -76,6 +76,7 @@ def test_graph_accepts_when_candidate_beats_baseline(separable_frame, artifact_r
     assert result["attempt"] == 1
     assert result["node_calls"] == [
         "profile",
+        "feature_engineering",
         "preprocess",
         "search",
         "candidate_evaluation",
@@ -148,6 +149,7 @@ def test_two_attempt_cycle_retries_once_then_accepts(separable_frame, artifact_r
     assert result["node_calls"].count("search") == 2
     # Profile and preprocess did not re-run; the loop re-enters at search.
     assert result["node_calls"].count("profile") == 1
+    assert result["node_calls"].count("feature_engineering") == 1
     assert result["node_calls"].count("preprocess") == 1
     # The escalated config reached attempt 2.
     assert "rf" in result["search_config"].estimator_allowlist

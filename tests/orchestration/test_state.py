@@ -14,6 +14,7 @@ from src.orchestration.state import OrchestrationStage, OrchestrationState
 def test_stage_members_and_values() -> None:
     assert [stage.name for stage in OrchestrationStage] == [
         "PROFILE",
+        "FEATURE_ENGINEERING",
         "PREPROCESS",
         "SEARCH",
         "CANDIDATE_EVALUATION",
