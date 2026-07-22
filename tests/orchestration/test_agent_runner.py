@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from langgraph.errors import GraphRecursionError
 
 import scripts.run_agent_supervisor as runner_module
 from scripts.run_agent_supervisor import (
@@ -19,6 +20,7 @@ from scripts.run_agent_supervisor import (
 )
 from scripts.run_day13_integration import TARGET_COLUMN, _is_target_feature_name
 from scripts.run_orchestration_graph import run_orchestration_workflow
+from src.agents.contracts import AgentRole
 from src.agents.supervisor import build_supervisor_graph
 from src.modeling.decision import decide_model_action as real_decide_model_action
 from src.modeling.schemas import Decision, DecisionResult
@@ -194,6 +196,83 @@ def test_runner_persists_a_json_safe_failed_run(tmp_path) -> None:
     assert summary["dataset"]["final_model_feature_columns"] == []
     assert "forced runner profile failure" in summary["error_state"]["profile"][0]
     assert json.loads(Path(summary["summary_artifact_path"]).read_text()) == summary
+
+
+def test_runner_persists_uncaught_recursion_with_caller_owned_partial_state(
+    tmp_path,
+) -> None:
+    with patch(
+        "src.orchestration.nodes.profile_dataframe",
+        side_effect=RuntimeError("forced runner profile failure"),
+    ):
+        node_failure = run_agent_supervisor(
+            artifact_root=tmp_path / "node-failure-artifacts",
+            run_id="day18b-node-failure-control",
+            time_budget_seconds=1,
+            retry_budget=100,
+        )
+
+    assert node_failure["execution_outcome"] == "node_recorded_failure"
+    assert node_failure["uncaught_exception"] is None
+    assert node_failure["partial_evidence"] is None
+
+    captured: dict[str, object] = {}
+    with patch(
+        "src.agents.supervisor.route_from_supervisor",
+        return_value=AgentRole.DATA.value,
+    ), patch(
+        "src.orchestration.nodes.profile_dataframe",
+        side_effect=RuntimeError("forced recursive profiling failure"),
+    ):
+        compiled_supervisor = build_supervisor_graph()
+
+        class CapturingSupervisor:
+            def invoke(self, state):
+                captured["invoke_state"] = state
+                return compiled_supervisor.invoke(state)
+
+        with patch(
+            "scripts.run_agent_supervisor.build_supervisor_graph",
+            return_value=CapturingSupervisor(),
+        ), patch(
+            "scripts.run_agent_supervisor._partial_result_from_state",
+            wraps=runner_module._partial_result_from_state,
+        ) as partial_builder:
+            summary = run_agent_supervisor(
+                artifact_root=tmp_path / "recursion-artifacts",
+                run_id="day18b-recursion-crash",
+                time_budget_seconds=1,
+                retry_budget=100,
+            )
+
+    partial_builder.assert_called_once()
+    assert partial_builder.call_args.args[0] is captured["invoke_state"]
+    assert summary["supervisor_status"] == "failed"
+    assert summary["execution_outcome"] == "uncaught_exception"
+    assert summary["uncaught_exception"]["type"] == GraphRecursionError.__name__
+    assert "Recursion limit of 30 reached" in summary["uncaught_exception"]["message"]
+    assert summary["partial_evidence"] == {
+        "available": True,
+        "source": "caller_owned_graph_state",
+        "langgraph_exception_state_available": False,
+    }
+    assert summary["current_stage"] == "profile"
+    assert summary["final_decision"] is None
+    assert summary["supervisor_audit"]["status"] == "failed"
+    assert summary["supervisor_audit"]["final_decision"] is None
+    assert summary["attempt_count"] == 1
+    assert summary["retries_used"] == 0
+    assert len(summary["node_calls"]) > 1
+    assert set(summary["node_calls"]) == {"profile"}
+    assert len(summary["error_state"]["profile"]) == len(summary["node_calls"])
+    assert all(
+        "forced recursive profiling failure" in message
+        for message in summary["error_state"]["profile"]
+    )
+    summary_path = Path(summary["summary_artifact_path"])
+    assert summary_path.exists()
+    assert json.loads(summary_path.read_text(encoding="utf-8")) == summary
+    assert json.loads(json.dumps(summary)) == summary
 
 
 @pytest.mark.parametrize(

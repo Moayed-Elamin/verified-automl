@@ -77,6 +77,23 @@ def _columns(frame: Any) -> list[str]:
     return [str(column) for column in frame.columns]
 
 
+def _partial_result_from_state(state: GraphState) -> dict[str, Any]:
+    """Snapshot best-effort evidence from the caller-owned state after a crash."""
+    return {
+        "control": state.control,
+        "attempt": state.attempt,
+        "node_calls": state.node_calls,
+        "X_train": state.X_train,
+        "X_val": state.X_val,
+        "preprocessor": state.preprocessor,
+        "search_config": state.search_config,
+        "search_result": state.search_result,
+        "candidate_evaluation": state.candidate_evaluation,
+        "baseline_result": state.baseline_result,
+        "decision_result": state.decision_result,
+    }
+
+
 def run_agent_supervisor(
     artifact_root: str | Path = PROJECT_ROOT / "artifacts",
     run_id: str | None = None,
@@ -128,13 +145,33 @@ def run_agent_supervisor(
 
     with warnings.catch_warnings(record=True) as caught_warnings:
         warnings.simplefilter("always")
-        result = build_supervisor_graph().invoke(state)
+        try:
+            result = build_supervisor_graph().invoke(state)
+        except Exception as exc:  # noqa: BLE001 - persist uncaught graph failures
+            uncaught_exception = exc
+            evidence = _partial_result_from_state(state)
+        else:
+            uncaught_exception = None
+            evidence = result
 
-    control = result["control"]
-    audit = build_agent_handoff_audit(result)
-    transformed_train = result.get("X_train")
-    transformed_validation = result.get("X_val")
-    preprocessor = result.get("preprocessor")
+    control = evidence["control"]
+    audit = build_agent_handoff_audit(evidence)
+    audit_evidence: Any = audit
+    if uncaught_exception is not None:
+        audit_evidence = audit.to_dict()
+        audit_evidence["status"] = "failed"
+        audit_evidence["final_decision"] = None
+
+    if uncaught_exception is not None:
+        execution_outcome = "uncaught_exception"
+    elif control.error_state:
+        execution_outcome = "node_recorded_failure"
+    else:
+        execution_outcome = "completed"
+
+    transformed_train = evidence.get("X_train")
+    transformed_validation = evidence.get("X_val")
+    preprocessor = evidence.get("preprocessor")
     final_feature_columns = (
         _final_feature_columns(preprocessor) if preprocessor is not None else []
     )
@@ -147,15 +184,37 @@ def run_agent_supervisor(
         {
             "run_id": resolved_run_id,
             "current_stage": control.current_stage,
-            "final_decision": control.final_decision,
-            "supervisor_status": audit.status,
+            "final_decision": (
+                None if uncaught_exception is not None else control.final_decision
+            ),
+            "supervisor_status": (
+                "failed" if uncaught_exception is not None else audit.status
+            ),
+            "execution_outcome": execution_outcome,
+            "uncaught_exception": (
+                {
+                    "type": type(uncaught_exception).__name__,
+                    "message": str(uncaught_exception),
+                }
+                if uncaught_exception is not None
+                else None
+            ),
+            "partial_evidence": (
+                {
+                    "available": True,
+                    "source": "caller_owned_graph_state",
+                    "langgraph_exception_state_available": False,
+                }
+                if uncaught_exception is not None
+                else None
+            ),
             "agent_calls": audit.agent_calls,
-            "attempt_count": result.get("attempt", 1),
+            "attempt_count": evidence.get("attempt", 1),
             "retry_budget": control.retry_budget,
             "retries_used": control.retries_used,
             "retries_remaining": control.retries_remaining,
-            "node_calls": result.get("node_calls", []),
-            "supervisor_audit": audit,
+            "node_calls": evidence.get("node_calls", []),
+            "supervisor_audit": audit_evidence,
             "dataset": {
                 "source": "deterministic_synthetic",
                 "target_column": TARGET_COLUMN,
@@ -177,11 +236,11 @@ def run_agent_supervisor(
                 "minimum_improvement": improvement,
                 "random_seed": RANDOM_SEED,
             },
-            "search_configuration": result.get("search_config"),
-            "search_result": result.get("search_result"),
-            "candidate_evaluation": result.get("candidate_evaluation"),
-            "baseline_result": result.get("baseline_result"),
-            "decision_result": result.get("decision_result"),
+            "search_configuration": evidence.get("search_config"),
+            "search_result": evidence.get("search_result"),
+            "candidate_evaluation": evidence.get("candidate_evaluation"),
+            "baseline_result": evidence.get("baseline_result"),
+            "decision_result": evidence.get("decision_result"),
             "error_state": control.error_state,
             "warnings": control.warnings,
             "runtime_warnings": list(
