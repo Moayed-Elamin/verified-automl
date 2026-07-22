@@ -4,6 +4,31 @@ This note records the behavioral changes introduced when retry execution became
 real. It amends `day14a_orchestration_contract.md` in the specific places named
 below; everything not mentioned here remains as that contract describes.
 
+## Feature engineering stage is now explicit
+
+`feature_node` now runs between `profile` and `preprocess`, and
+`OrchestrationStage.FEATURE_ENGINEERING` is part of the run-state enum. The
+graph order is therefore:
+
+```text
+profile -> feature_engineering -> preprocess -> search
+```
+
+The node uses profile evidence to perform two deterministic transformations:
+
+- prune one column from each profile-flagged high-correlation pair, preferring
+  to drop the column with more missing values and using alphabetical order as a
+  stable tie-breaker;
+- derive `days_since_<column>` features from profile-flagged date/recency
+  columns, using an explicit `GraphState.reference_date`, then drop the source
+  date columns.
+
+After transforming both train and validation feature frames, the node refreshes
+the profile over the transformed training features. The preprocessing node then
+consumes that refreshed profile. The feature-engineering node does not fit a
+model, recompute metrics, make decisions, call an LLM, or inspect validation
+labels.
+
 ## Retry execution is now real
 
 `retry_placeholder_node` has been replaced by `retry_node`. Per loop iteration

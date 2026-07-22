@@ -1,0 +1,1 @@
+{"dependencies": ["."], "graphs": {"supervisor": "./src/agents/supervisor.py:build_supervisor_graph"}}
