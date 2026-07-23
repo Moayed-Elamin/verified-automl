@@ -119,11 +119,13 @@ class ApprovalSupervisorSession:
         run_id: str,
         initial_state: GraphState,
         graph: Any,
+        dataset_source: str = "deterministic_synthetic",
     ) -> None:
         self.artifact_root = artifact_root
         self.run_id = run_id
         self.initial_state = initial_state
         self.graph = graph
+        self.dataset_source = str(dataset_source)
         self.config = {"configurable": {"thread_id": run_id}}
         self._raw_train_dimensions = [
             int(initial_state.X_train.shape[0]),
@@ -411,7 +413,7 @@ class ApprovalSupervisorSession:
             "node_calls": _result_value(evidence, "node_calls", []),
             "supervisor_audit": audit,
             "dataset": {
-                "source": "deterministic_synthetic",
+                "source": self.dataset_source,
                 "target_column": TARGET_COLUMN,
                 "train_dimensions": self._raw_train_dimensions,
                 "validation_dimensions": self._raw_validation_dimensions,
@@ -445,6 +447,119 @@ class ApprovalSupervisorSession:
         return _jsonable(summary)
 
 
+def _validated_session_parameters(
+    artifact_root: str | Path = PROJECT_ROOT / "artifacts",
+    run_id: str | None = None,
+    time_budget_seconds: float = DEFAULT_TIME_BUDGET_SECONDS,
+    retry_budget: int = DEFAULT_RETRY_BUDGET,
+    minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
+) -> tuple[Path, str, float, int, float]:
+    """Validate one approval-session request before graph construction."""
+    candidate_run_id = _generate_run_id() if run_id is None else run_id
+    resolved_run_id = _validate_run_id(candidate_run_id)
+    budget = _validate_time_budget(time_budget_seconds)
+    retries = _validate_retry_budget(retry_budget)
+    improvement = _validate_minimum_improvement(minimum_improvement)
+    artifact_root_path = Path(artifact_root)
+    _assert_run_is_new(artifact_root_path, resolved_run_id, retries)
+    return artifact_root_path, resolved_run_id, budget, retries, improvement
+
+
+def _build_approval_supervisor_session(
+    *,
+    artifact_root: Path,
+    run_id: str,
+    time_budget_seconds: float,
+    retry_budget: int,
+    minimum_improvement: float,
+    X_train: Any,
+    y_train: Any,
+    X_val: Any,
+    y_val: Any,
+    dataset_source: str,
+) -> ApprovalSupervisorSession:
+    """Build the shared Day 20A state and graph from an explicit split."""
+    source = str(dataset_source).strip()
+    if not source:
+        raise ValueError("dataset_source must not be empty.")
+    _assert_raw_features_are_target_free(X_train, X_val)
+
+    profile_frame = X_train.copy()
+    profile_frame[TARGET_COLUMN] = y_train
+    search_config = SearchConfig(
+        primary_metric=MetricName.ROC_AUC,
+        time_budget_seconds=time_budget_seconds,
+        estimator_allowlist=ESTIMATOR_ALLOWLIST,
+        random_seed=RANDOM_SEED,
+        run_id=run_id,
+    )
+    state = GraphState(
+        control=OrchestrationState(
+            run_id=run_id,
+            current_stage=OrchestrationStage.PROFILE,
+            retry_budget=retry_budget,
+        ),
+        raw_df=profile_frame,
+        target_col=TARGET_COLUMN,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        artifact_root=str(artifact_root),
+        primary_metric=MetricName.ROC_AUC,
+        minimum_improvement=minimum_improvement,
+        threshold=THRESHOLD,
+        random_seed=RANDOM_SEED,
+        search_config=search_config,
+    )
+    checkpointer = create_approval_checkpointer()
+    graph = build_approval_supervisor_graph(checkpointer)
+    return ApprovalSupervisorSession(
+        artifact_root=artifact_root,
+        run_id=run_id,
+        initial_state=state,
+        graph=graph,
+        dataset_source=source,
+    )
+
+
+def create_approval_supervisor_session_from_split(
+    X_train: Any,
+    y_train: Any,
+    X_val: Any,
+    y_val: Any,
+    *,
+    artifact_root: str | Path = PROJECT_ROOT / "artifacts",
+    run_id: str | None = None,
+    time_budget_seconds: float = DEFAULT_TIME_BUDGET_SECONDS,
+    retry_budget: int = DEFAULT_RETRY_BUDGET,
+    minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
+    dataset_source: str = "prepared_split",
+) -> ApprovalSupervisorSession:
+    """Create the Day 20A session from a caller-owned train/validation split."""
+    root, resolved_run_id, budget, retries, improvement = (
+        _validated_session_parameters(
+            artifact_root=artifact_root,
+            run_id=run_id,
+            time_budget_seconds=time_budget_seconds,
+            retry_budget=retry_budget,
+            minimum_improvement=minimum_improvement,
+        )
+    )
+    return _build_approval_supervisor_session(
+        artifact_root=root,
+        run_id=resolved_run_id,
+        time_budget_seconds=budget,
+        retry_budget=retries,
+        minimum_improvement=improvement,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        dataset_source=dataset_source,
+    )
+
+
 def create_approval_supervisor_session(
     artifact_root: str | Path = PROJECT_ROOT / "artifacts",
     run_id: str | None = None,
@@ -453,52 +568,28 @@ def create_approval_supervisor_session(
     minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
 ) -> ApprovalSupervisorSession:
     """Validate, prepare, and compile one same-process approval session."""
-    candidate_run_id = _generate_run_id() if run_id is None else run_id
-    resolved_run_id = _validate_run_id(candidate_run_id)
-    budget = _validate_time_budget(time_budget_seconds)
-    retries = _validate_retry_budget(retry_budget)
-    improvement = _validate_minimum_improvement(minimum_improvement)
-    artifact_root_path = Path(artifact_root)
-    _assert_run_is_new(artifact_root_path, resolved_run_id, retries)
-
+    root, resolved_run_id, budget, retries, improvement = (
+        _validated_session_parameters(
+            artifact_root=artifact_root,
+            run_id=run_id,
+            time_budget_seconds=time_budget_seconds,
+            retry_budget=retry_budget,
+            minimum_improvement=minimum_improvement,
+        )
+    )
     dataset = _create_synthetic_dataset()
     X_train, y_train, X_val, y_val = _split_synthetic_dataset(dataset)
-    _assert_raw_features_are_target_free(X_train, X_val)
-    profile_frame = X_train.copy()
-    profile_frame[TARGET_COLUMN] = y_train
-    search_config = SearchConfig(
-        primary_metric=MetricName.ROC_AUC,
-        time_budget_seconds=budget,
-        estimator_allowlist=ESTIMATOR_ALLOWLIST,
-        random_seed=RANDOM_SEED,
+    return _build_approval_supervisor_session(
+        artifact_root=root,
         run_id=resolved_run_id,
-    )
-    state = GraphState(
-        control=OrchestrationState(
-            run_id=resolved_run_id,
-            current_stage=OrchestrationStage.PROFILE,
-            retry_budget=retries,
-        ),
-        raw_df=profile_frame,
-        target_col=TARGET_COLUMN,
+        time_budget_seconds=budget,
+        retry_budget=retries,
+        minimum_improvement=improvement,
         X_train=X_train,
         y_train=y_train,
         X_val=X_val,
         y_val=y_val,
-        artifact_root=str(artifact_root_path),
-        primary_metric=MetricName.ROC_AUC,
-        minimum_improvement=improvement,
-        threshold=THRESHOLD,
-        random_seed=RANDOM_SEED,
-        search_config=search_config,
-    )
-    checkpointer = create_approval_checkpointer()
-    graph = build_approval_supervisor_graph(checkpointer)
-    return ApprovalSupervisorSession(
-        artifact_root=artifact_root_path,
-        run_id=resolved_run_id,
-        initial_state=state,
-        graph=graph,
+        dataset_source="deterministic_synthetic",
     )
 
 

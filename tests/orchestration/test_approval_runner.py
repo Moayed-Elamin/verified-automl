@@ -12,8 +12,14 @@ import pytest
 from scripts.run_approval_supervisor import (
     SUMMARY_FILENAME,
     create_approval_supervisor_session,
+    create_approval_supervisor_session_from_split,
 )
-from scripts.run_day13_integration import _is_target_feature_name
+from scripts.run_day13_integration import (
+    TARGET_COLUMN,
+    _create_synthetic_dataset,
+    _is_target_feature_name,
+    _split_synthetic_dataset,
+)
 from src.agents.approvals import (
     APPROVAL_GATE_NODE,
     APPROVAL_REQUEST_NODE,
@@ -63,6 +69,7 @@ def test_approved_session_persists_json_safe_authoritative_summary(
     assert summary["final_decision"] == "ACCEPT"
     assert summary["approval_request_count"] == 1
     assert summary["approval_response_count"] == 1
+    assert summary["dataset"]["source"] == "deterministic_synthetic"
     assert len(summary["attempt_records"]) == 1
     attempt = summary["attempt_records"][0]
     assert attempt["attempt"] == 1
@@ -426,3 +433,50 @@ def test_generated_run_id_uses_day20a_namespace(tmp_path) -> None:
         time_budget_seconds=1,
     )
     assert re.fullmatch(r"day20a-[0-9a-f]{12}", session.run_id)
+
+
+def test_prepared_split_seam_reuses_day20a_graph_and_dataset_source(tmp_path) -> None:
+    from scripts import run_approval_supervisor as runner
+
+    split = _split_synthetic_dataset(_create_synthetic_dataset())
+    real_builder = runner.build_approval_supervisor_graph
+    with patch(
+        "scripts.run_approval_supervisor.build_approval_supervisor_graph",
+        wraps=real_builder,
+    ) as builder:
+        session = create_approval_supervisor_session_from_split(
+            *split,
+            artifact_root=tmp_path / "artifacts",
+            run_id="day21a-prepared-split",
+            time_budget_seconds=1,
+            dataset_source="day21a:test_scenario",
+        )
+    first = session.start()
+    final = session.resume(_response(first, "reject"))
+
+    builder.assert_called_once()
+    assert final.summary["dataset"]["source"] == "day21a:test_scenario"
+    assert final.summary["dataset"]["train_feature_columns"] == list(
+        split[0].columns
+    )
+
+
+def test_prepared_split_rejects_exact_target_before_graph_build(tmp_path) -> None:
+    X_train, y_train, X_val, y_val = _split_synthetic_dataset(
+        _create_synthetic_dataset()
+    )
+    X_train[TARGET_COLUMN] = y_train
+
+    with patch(
+        "scripts.run_approval_supervisor.build_approval_supervisor_graph"
+    ) as builder, pytest.raises(ValueError, match="Target leakage detected"):
+        create_approval_supervisor_session_from_split(
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            artifact_root=tmp_path / "artifacts",
+            run_id="day21a-exact-target",
+            time_budget_seconds=1,
+        )
+    builder.assert_not_called()
