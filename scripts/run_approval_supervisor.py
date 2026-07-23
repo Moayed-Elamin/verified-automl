@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import warnings
 from collections.abc import Mapping
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -54,6 +56,7 @@ from src.agents.supervisor import (
 )
 from src.modeling.schemas import MetricName, SearchConfig
 from src.orchestration.graph_state import GraphState
+from src.orchestration.input_validation import validate_prepared_split
 from src.orchestration.nodes import RETRY_NODE
 from src.orchestration.state import OrchestrationStage, OrchestrationState
 
@@ -107,6 +110,89 @@ def _result_value(result: GraphState | Mapping[str, Any], key: str, default=None
     if isinstance(result, Mapping):
         return result.get(key, default)
     return getattr(result, key, default)
+
+
+def _json_pointer_component(value: Any) -> str:
+    return str(value).replace("~", "~0").replace("/", "~1")
+
+
+def _reporting_safe_summary(
+    summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Copy a summary, encoding non-finite numbers as null with an audit marker."""
+    markers: list[dict[str, str]] = []
+
+    def project(value: Any, path: str) -> Any:
+        if isinstance(value, bool) or value is None or isinstance(value, str):
+            return value
+        if isinstance(value, Integral):
+            return int(value)
+        if isinstance(value, Real):
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                if math.isnan(numeric):
+                    source_value = "NaN"
+                elif numeric > 0:
+                    source_value = "Infinity"
+                else:
+                    source_value = "-Infinity"
+                markers.append(
+                    {
+                        "path": path or "/",
+                        "reason": "non_finite_numeric",
+                        "source_value": source_value,
+                    }
+                )
+                return None
+            return value.item() if hasattr(value, "item") else value
+        if isinstance(value, Mapping):
+            return {
+                str(key): project(
+                    item,
+                    f"{path}/{_json_pointer_component(key)}",
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [
+                project(item, f"{path}/{index}")
+                for index, item in enumerate(value)
+            ]
+        converted = _jsonable(value)
+        if converted is value:
+            return value
+        return project(converted, path)
+
+    projected = project(dict(summary), "")
+    projected["reporting_encoding"] = {"non_finite_fields": markers}
+    json.dumps(projected, allow_nan=False)
+    return projected
+
+
+def _write_json_atomically(path: Path, payload: Mapping[str, Any]) -> None:
+    """Persist strict JSON without exposing a partial authoritative file."""
+    serialized = json.dumps(payload, indent=2, allow_nan=False)
+    temporary_path = path.parent / f".{path.name}.tmp"
+    try:
+        temporary_path.write_text(serialized, encoding="utf-8")
+        temporary_path.replace(path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def _string_paths(value: Any) -> list[str]:
+    """Project arbitrary artifact evidence to a sorted list of string paths."""
+    paths: list[str] = []
+    if isinstance(value, Mapping):
+        for item in value.values():
+            paths.extend(_string_paths(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            paths.extend(_string_paths(item))
+    elif isinstance(value, (str, Path)):
+        paths.append(str(value))
+    return sorted(set(paths))
 
 
 class ApprovalSupervisorSession:
@@ -208,15 +294,26 @@ class ApprovalSupervisorSession:
     ) -> ApprovalRunEvent:
         if self._terminal:
             raise RuntimeError("approval session attempted to finalize more than once.")
-        self._capture_attempt_records(
-            evidence,
-            uncaught_exception=uncaught_exception,
-        )
-        summary = self._build_summary(evidence, uncaught_exception=uncaught_exception)
+        try:
+            self._capture_attempt_records(
+                evidence,
+                uncaught_exception=uncaught_exception,
+            )
+            normal_summary = self._build_summary(
+                evidence,
+                uncaught_exception=uncaught_exception,
+            )
+            summary = _reporting_safe_summary(normal_summary)
+        except Exception as summary_exception:  # noqa: BLE001 - terminal safety boundary
+            summary = self._build_fallback_summary(
+                evidence,
+                uncaught_exception=uncaught_exception,
+                summary_exception=summary_exception,
+            )
         summary_dir = _summary_directory(self.artifact_root, self.run_id)
         summary_path = summary_dir / SUMMARY_FILENAME
         summary_dir.mkdir(parents=True, exist_ok=False)
-        summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        _write_json_atomically(summary_path, summary)
         self._terminal = True
 
         if summary["supervisor_status"] == "failed":
@@ -226,6 +323,84 @@ class ApprovalSupervisorSession:
         else:
             status = ApprovalRunStatus.COMPLETED
         return ApprovalRunEvent(run_id=self.run_id, status=status, summary=summary)
+
+    def _build_fallback_summary(
+        self,
+        evidence: GraphState | Mapping[str, Any],
+        *,
+        uncaught_exception: Exception | None,
+        summary_exception: Exception,
+    ) -> dict[str, Any]:
+        """Build a fixed-schema summary with no metric-bearing evidence."""
+        approval_status = "unknown"
+        approval_request_count = 0
+        approval_response_count = 0
+        try:
+            approval_audit = build_approval_audit(evidence)
+            approval_status = approval_audit.status.value
+            approval_request_count = int(len(approval_audit.records))
+            approval_response_count = int(len(approval_audit.records))
+        except Exception:  # noqa: BLE001 - fallback must remain independent
+            pass
+
+        retry_budget = int(self.initial_state.control.retry_budget)
+        retries_used = 0
+        retries_remaining = retry_budget
+        current_stage = str(self.initial_state.control.current_stage.value)
+        artifact_paths: list[str] = []
+        try:
+            control = _result_value(evidence, "control")
+            current_stage = str(control.current_stage.value)
+            retries_used = int(control.retries_used)
+            retries_remaining = int(control.retries_remaining)
+            artifact_paths = _string_paths(control.artifact_paths)
+        except Exception:  # noqa: BLE001 - only safely project fixed fields
+            pass
+
+        summary_path = _summary_directory(self.artifact_root, self.run_id) / SUMMARY_FILENAME
+        summary = {
+            "run_id": self.run_id,
+            "current_stage": current_stage,
+            "final_decision": None,
+            "supervisor_status": "failed",
+            "execution_outcome": "summary_construction_failure",
+            "degraded_summary": True,
+            "approval_status": approval_status,
+            "approval_request_count": approval_request_count,
+            "approval_response_count": approval_response_count,
+            "attempt_records": [],
+            "uncaught_exception": (
+                {
+                    "type": type(uncaught_exception).__name__,
+                    "message": str(uncaught_exception),
+                }
+                if uncaught_exception is not None
+                else None
+            ),
+            "summary_construction_error": {
+                "type": type(summary_exception).__name__,
+                "message": str(summary_exception),
+            },
+            "retry_budget": retry_budget,
+            "retries_used": retries_used,
+            "retries_remaining": retries_remaining,
+            "dataset": {
+                "source": self.dataset_source,
+                "target_column": TARGET_COLUMN,
+                "train_dimensions": list(self._raw_train_dimensions),
+                "validation_dimensions": list(self._raw_validation_dimensions),
+                "train_feature_columns": list(self._raw_train_columns),
+                "validation_feature_columns": list(self._raw_validation_columns),
+            },
+            "warnings": {},
+            "runtime_warnings": [str(item) for item in self._runtime_warnings],
+            "error_state": {},
+            "artifact_paths": {"known": artifact_paths},
+            "summary_artifact_path": str(summary_path),
+            "reporting_encoding": {"non_finite_fields": []},
+        }
+        json.dumps(summary, allow_nan=False)
+        return summary
 
     def _capture_attempt_records(
         self,
@@ -383,6 +558,7 @@ class ApprovalSupervisorSession:
             "final_decision": None if rejected or uncaught_exception else control.final_decision,
             "supervisor_status": supervisor_status,
             "execution_outcome": execution_outcome,
+            "degraded_summary": False,
             "approval_status": approval_audit.status,
             "approval_audit": approval_audit,
             "approval_request_count": len(approval_audit.records),
@@ -405,6 +581,7 @@ class ApprovalSupervisorSession:
                 if uncaught_exception is not None
                 else None
             ),
+            "summary_construction_error": None,
             "agent_calls": audit.agent_calls,
             "attempt_count": _result_value(evidence, "attempt", 1),
             "retry_budget": control.retry_budget,
@@ -479,9 +656,14 @@ def _build_approval_supervisor_session(
     dataset_source: str,
 ) -> ApprovalSupervisorSession:
     """Build the shared Day 20A state and graph from an explicit split."""
-    source = str(dataset_source).strip()
-    if not source:
-        raise ValueError("dataset_source must not be empty.")
+    source = validate_prepared_split(
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        dataset_source=dataset_source,
+        target_column=TARGET_COLUMN,
+    )
     _assert_raw_features_are_target_free(X_train, X_val)
 
     profile_frame = X_train.copy()

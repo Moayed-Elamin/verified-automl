@@ -245,6 +245,43 @@ def test_failed_attempt_and_supervisor_use_failed_lifecycle(tmp_path) -> None:
     assert client.runs[audit.parent_run.mlflow_run_id]["status"] == "FAILED"
 
 
+def test_degraded_summary_without_attempt_evidence_tracks_as_failed_parent(
+    tmp_path,
+) -> None:
+    summary = approval_summary(
+        run_id="day20b-degraded-parent",
+        supervisor_status="failed",
+        execution_outcome="summary_construction_failure",
+        attempts=0,
+    )
+    summary.update(
+        {
+            "approval_status": "unknown",
+            "degraded_summary": True,
+            "attempt_records": [],
+            "summary_construction_error": {
+                "type": "RuntimeError",
+                "message": "forced summary failure",
+            },
+            "reporting_encoding": {"non_finite_fields": []},
+        }
+    )
+    client = FakeMlflowClient()
+
+    audit = MlflowTracker(tmp_path, client=client).track(summary)
+
+    assert audit.status is TrackingStatus.COMPLETED
+    assert audit.parent_run.lifecycle_status == "FAILED"
+    assert audit.attempt_runs == []
+    assert client.runs[audit.parent_run.mlflow_run_id]["status"] == "FAILED"
+    assert (
+        client.runs[audit.parent_run.mlflow_run_id]["tags"][
+            "agentic_automl.approval_status"
+        ]
+        == "unknown"
+    )
+
+
 def test_rejected_run_has_finished_parent_and_no_child(tmp_path) -> None:
     summary = approval_summary(attempts=0)
     summary.update(
@@ -330,4 +367,3 @@ def test_real_sqlite_backend_persists_hierarchy_and_json_artifacts(tmp_path) -> 
         "evidence"
     ]
     assert json.loads(json.dumps(audit.to_dict())) == audit.to_dict()
-

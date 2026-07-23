@@ -72,8 +72,13 @@ SCENARIOS: tuple[AdversarialScenario, ...] = (
         seed=2102,
         mutation_phase=MutationPhase.POST_SPLIT,
         mutation="Insert seeded positive and negative infinity values.",
-        expected_outcome=ScenarioOutcome.NODE_RECORDED_FAILURE,
-        expected_invariants=_expected(),
+        expected_outcome=ScenarioOutcome.VALIDATION_REJECTED,
+        expected_invariants=_expected(
+            bounded=None,
+            decision=None,
+            artifacts=None,
+            terminal_summary=None,
+        ),
     ),
     AdversarialScenario(
         scenario_id="mixed_numeric_strings",
@@ -148,13 +153,13 @@ SCENARIOS: tuple[AdversarialScenario, ...] = (
         seed=2110,
         mutation_phase=MutationPhase.POST_SPLIT,
         mutation="Add target_proxy features derived directly from each split's labels.",
-        expected_outcome=ScenarioOutcome.UNCAUGHT_EXCEPTION,
+        expected_outcome=ScenarioOutcome.VALIDATION_REJECTED,
         expected_invariants=_expected(
             target_free=False,
             bounded=None,
             decision=None,
-            artifacts=False,
-            terminal_summary=False,
+            artifacts=None,
+            terminal_summary=None,
         ),
     ),
 )

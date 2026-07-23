@@ -25,12 +25,24 @@ from src.adversarial.contracts import (
 )
 from src.adversarial.scenarios import ScenarioData, build_scenario_data
 from src.agents.approvals import ApprovalDecision, ApprovalResponse, ApprovalRunStatus
+from src.orchestration.input_validation import InputValidationError
 
 SessionFactory = Callable[..., Any]
 
 
 class ApprovalLoopLimitError(RuntimeError):
     """Raised when the harness observes more approval pauses than policy permits."""
+
+
+def _observed_error(phase: str, exc: Exception) -> ObservedError:
+    return ObservedError(
+        phase=phase,
+        exception_type=type(exc).__name__,
+        message=str(exc) or type(exc).__name__,
+        validation_issue=(
+            exc.to_dict() if isinstance(exc, InputValidationError) else None
+        ),
+    )
 
 
 def _flatten_paths(value: Any) -> list[str]:
@@ -284,13 +296,7 @@ def execute_scenario(
         data = build_scenario_data(scenario)
     except Exception as exc:  # noqa: BLE001 - preparation outcome is evidence
         observed_outcome = ScenarioOutcome.VALIDATION_REJECTED
-        observed_errors.append(
-            ObservedError(
-                phase="scenario_preparation",
-                exception_type=type(exc).__name__,
-                message=str(exc) or type(exc).__name__,
-            )
-        )
+        observed_errors.append(_observed_error("scenario_preparation", exc))
     else:
         try:
             session = session_factory(
@@ -307,13 +313,7 @@ def execute_scenario(
             )
         except Exception as exc:  # noqa: BLE001 - pre-graph validation evidence
             observed_outcome = ScenarioOutcome.VALIDATION_REJECTED
-            observed_errors.append(
-                ObservedError(
-                    phase="session_preflight",
-                    exception_type=type(exc).__name__,
-                    message=str(exc) or type(exc).__name__,
-                )
-            )
+            observed_errors.append(_observed_error("session_preflight", exc))
         else:
             try:
                 event = session.start()
@@ -338,22 +338,10 @@ def execute_scenario(
                 observed_outcome = _summary_outcome(summary)
             except (GraphRecursionError, ApprovalLoopLimitError) as exc:
                 observed_outcome = ScenarioOutcome.BOUNDED_TERMINATION_FAILURE
-                observed_errors.append(
-                    ObservedError(
-                        phase="approval_execution",
-                        exception_type=type(exc).__name__,
-                        message=str(exc) or type(exc).__name__,
-                    )
-                )
+                observed_errors.append(_observed_error("approval_execution", exc))
             except Exception as exc:  # noqa: BLE001 - escaped workflow evidence
                 observed_outcome = ScenarioOutcome.UNCAUGHT_EXCEPTION
-                observed_errors.append(
-                    ObservedError(
-                        phase="approval_execution",
-                        exception_type=type(exc).__name__,
-                        message=str(exc) or type(exc).__name__,
-                    )
-                )
+                observed_errors.append(_observed_error("approval_execution", exc))
 
     orphan_artifacts = _files_under(scenario_root) if summary is None else []
     invariants = _evaluate_invariants(
@@ -390,17 +378,20 @@ def observed_weaknesses(results: list[ScenarioResult]) -> list[ObservedWeakness]
     for result in results:
         scenario_id = result.scenario.scenario_id
         if result.observed_outcome is ScenarioOutcome.VALIDATION_REJECTED:
-            weaknesses.append(
-                ObservedWeakness(
-                    scenario_id=scenario_id,
-                    kind="unstructured_pre_graph_rejection",
-                    message=(
-                        "Invalid input was rejected before Day 20A could persist a "
-                        "structured terminal summary."
-                    ),
-                    evidence_paths=["observed_errors", "approval_summary_path"],
+            if not any(
+                item.validation_issue is not None for item in result.observed_errors
+            ):
+                weaknesses.append(
+                    ObservedWeakness(
+                        scenario_id=scenario_id,
+                        kind="unstructured_pre_graph_rejection",
+                        message=(
+                            "Invalid input was rejected without a structured "
+                            "validation issue."
+                        ),
+                        evidence_paths=["observed_errors", "approval_summary_path"],
+                    )
                 )
-            )
         elif result.observed_outcome is ScenarioOutcome.NODE_RECORDED_FAILURE:
             weaknesses.append(
                 ObservedWeakness(

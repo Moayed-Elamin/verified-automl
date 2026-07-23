@@ -101,6 +101,7 @@ class ObservedError(SerializableContract):
     phase: str
     exception_type: str
     message: str
+    validation_issue: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         for name in ("phase", "exception_type", "message"):
@@ -108,6 +109,14 @@ class ObservedError(SerializableContract):
             if not value:
                 raise ValueError(f"{name} must not be empty.")
             object.__setattr__(self, name, value)
+        if self.validation_issue is not None:
+            if not isinstance(self.validation_issue, dict):
+                raise TypeError("validation_issue must be a mapping or None.")
+            object.__setattr__(
+                self,
+                "validation_issue",
+                _json_copy(self.validation_issue, "validation_issue"),
+            )
 
 
 @dataclass(frozen=True)

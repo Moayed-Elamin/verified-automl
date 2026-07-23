@@ -156,6 +156,55 @@ def test_pending_approval_writes_and_tracks_nothing(tmp_path) -> None:
     assert not (tmp_path / "agentic_automl" / "tracking_runs").exists()
 
 
+def test_degraded_unknown_approval_summary_tracks_end_to_end(tmp_path) -> None:
+    run_id = "day20b-degraded-day21b"
+    summary = _summary(
+        tmp_path,
+        run_id,
+        supervisor_status="failed",
+        execution_outcome="summary_construction_failure",
+        approval_status="unknown",
+        final_decision=None,
+    )
+    summary.update(
+        {
+            "degraded_summary": True,
+            "summary_construction_error": {
+                "type": "RuntimeError",
+                "message": "forced summary failure",
+            },
+            "reporting_encoding": {"non_finite_fields": []},
+        }
+    )
+    Path(summary["summary_artifact_path"]).write_text(
+        json.dumps(summary, allow_nan=False),
+        encoding="utf-8",
+    )
+    tracker = CapturingTracker()
+    approval_session = FakeApprovalSession(
+        ApprovalRunEvent(
+            run_id=run_id,
+            status=ApprovalRunStatus.FAILED,
+            summary=summary,
+        )
+    )
+
+    event = _wrapper(
+        tmp_path,
+        run_id,
+        approval_session,
+        tracker=tracker,
+        enabled=True,
+    ).start()
+
+    assert event.status is ApprovalRunStatus.FAILED
+    assert event.result.approval_status == "unknown"
+    assert event.result.approval_summary["degraded_summary"] is True
+    assert tracker.summaries == [summary]
+    assert event.result.tracking_status is TrackingStatus.COMPLETED
+    assert Path(event.result.tracking_summary_path).is_file()
+
+
 def test_terminal_event_reloads_disk_tracks_once_and_persists_equal_json(tmp_path) -> None:
     run_id = "day20b-terminal"
     authoritative = _summary(tmp_path, run_id)

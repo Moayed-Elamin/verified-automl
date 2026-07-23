@@ -115,7 +115,7 @@ def _flatten_paths(value):
     return [str(value)]
 
 
-def test_observed_failures_preserve_exact_evidence_and_leakage_weakness(
+def test_hardened_rejections_preserve_structured_validation_evidence(
     real_matrix,
 ) -> None:
     _artifact_root, report = real_matrix
@@ -125,32 +125,42 @@ def test_observed_failures_preserve_exact_evidence_and_leakage_weakness(
     malformed = results["malformed_target"]
     leakage = results["target_proxy_leakage"]
 
-    assert non_finite["errors"]["search"] == [
-        "search stage raised ValueError: Input X contains infinity or a value "
-        "too large for dtype('float64')."
-    ]
-    assert missing["observed_errors"] == [
-        {
-            "phase": "scenario_preparation",
-            "exception_type": "KeyError",
-            "message": "'target'",
-        }
-    ]
-    assert malformed["observed_errors"][0]["exception_type"] == "TypeError"
+    assert (
+        non_finite["observed_errors"][0]["validation_issue"]["code"]
+        == "NON_FINITE_FEATURE"
+    )
+    assert (
+        non_finite["observed_errors"][0]["validation_issue"]["field"]
+        == "X_train.numeric_1"
+    )
+    assert missing["observed_errors"][0]["validation_issue"]["code"] == "MISSING_TARGET"
+    assert (
+        missing["observed_errors"][0]["validation_issue"]["field"]
+        == "dataset.target"
+    )
+    assert (
+        malformed["observed_errors"][0]["validation_issue"]["code"]
+        == "INVALID_TARGET_TYPE"
+    )
     assert leakage["approval_summary"] is None
     assert leakage["approval_summary_path"] is None
-    assert leakage["orphan_artifact_paths"]
-    assert all(Path(path).is_file() for path in leakage["orphan_artifact_paths"])
-    assert "Target leakage detected" in leakage["observed_errors"][0]["message"]
+    assert leakage["orphan_artifact_paths"] == []
+    assert (
+        leakage["observed_errors"][0]["validation_issue"]["code"]
+        == "TARGET_LEAKAGE"
+    )
+    assert (
+        leakage["observed_errors"][0]["validation_issue"]["field"]
+        == "X_train.target_proxy"
+    )
     leakage_invariants = {
         item["name"]: item for item in leakage["invariants"]
     }
     assert leakage_invariants["target_free_feature_boundaries"]["actual"] is False
-    assert leakage_invariants["artifact_consistency"]["actual"] is False
-    assert leakage_invariants["terminal_summary_persistence"]["actual"] is False
-    assert any(
-        item["scenario_id"] == "target_proxy_leakage"
-        and item["kind"] == "uncaught_execution_failure"
+    assert leakage_invariants["artifact_consistency"]["actual"] is None
+    assert leakage_invariants["terminal_summary_persistence"]["actual"] is None
+    assert not any(
+        item["kind"] == "unstructured_pre_graph_rejection"
         for item in report["observed_weaknesses"]
     )
 
@@ -173,6 +183,7 @@ def test_bounded_termination_is_classified_without_a_summary(tmp_path) -> None:
     assert result.observed_outcome is ScenarioOutcome.BOUNDED_TERMINATION_FAILURE
     assert result.approval_summary is None
     assert result.observed_errors[0].exception_type == "GraphRecursionError"
+    assert result.observed_errors[0].validation_issue is None
 
 
 def test_pure_evaluator_calls_no_modeling_or_decision_authority(tmp_path) -> None:

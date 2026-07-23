@@ -29,6 +29,10 @@ from src.modeling.decision import decide_model_action
 from src.modeling.evaluation import evaluate_predictions
 from src.modeling.schemas import MetricName, SearchConfig
 from src.modeling.search import run_model_search
+from src.orchestration.input_validation import (
+    is_target_feature_name,
+    validate_raw_dataset,
+)
 from src.preprocessing.pipeline import build_preprocessing_pipeline
 
 TARGET_COLUMN = "target"
@@ -93,11 +97,12 @@ def _split_synthetic_dataset(
     dataset: pd.DataFrame,
 ) -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray]:
     """Create the explicit stratified train/validation boundary."""
+    target = validate_raw_dataset(dataset, TARGET_COLUMN)
     train_frame, validation_frame = train_test_split(
         dataset,
         test_size=0.25,
         random_state=RANDOM_SEED,
-        stratify=dataset[TARGET_COLUMN],
+        stratify=target,
     )
     train_frame = train_frame.reset_index(drop=True)
     validation_frame = validation_frame.reset_index(drop=True)
@@ -113,21 +118,24 @@ def _split_synthetic_dataset(
 def _assert_raw_features_are_target_free(
     X_train: pd.DataFrame, X_val: pd.DataFrame
 ) -> None:
-    """Fail before preprocessing when the target appears in either feature frame."""
-    leaking_frames = [
-        name
+    """Fail before preprocessing when target-derived names appear in features."""
+    leaking = {
+        name: [
+            str(column)
+            for column in frame.columns
+            if _is_target_feature_name(column)
+        ]
         for name, frame in (("X_train", X_train), ("X_val", X_val))
-        if TARGET_COLUMN in frame.columns
-    ]
-    if leaking_frames:
-        joined = ", ".join(leaking_frames)
-        raise ValueError(f"Target leakage detected: {TARGET_COLUMN!r} is present in {joined}.")
+    }
+    leaking = {name: columns for name, columns in leaking.items() if columns}
+    if leaking:
+        details = ", ".join(f"{name}={columns!r}" for name, columns in leaking.items())
+        raise ValueError(f"Target leakage detected in raw features: {details}.")
 
 
 def _is_target_feature_name(feature_name: str) -> bool:
-    """Recognize an exact target-derived sklearn output feature name."""
-    unprefixed = str(feature_name).split("__", maxsplit=1)[-1]
-    return unprefixed == TARGET_COLUMN or unprefixed.startswith(f"{TARGET_COLUMN}_")
+    """Recognize exact or target-prefixed raw and transformed feature names."""
+    return is_target_feature_name(feature_name, TARGET_COLUMN)
 
 
 def _final_feature_columns(preprocessor: Any) -> list[str]:

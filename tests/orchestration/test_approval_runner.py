@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from unittest.mock import patch
@@ -29,6 +30,10 @@ from src.agents.approvals import (
 from src.modeling.decision import decide_model_action as real_decide_model_action
 from src.modeling.schemas import Decision, DecisionResult
 from src.orchestration.nodes import RETRY_NODE
+from src.orchestration.input_validation import (
+    InputValidationCode,
+    InputValidationError,
+)
 
 
 def _response(event, decision: str) -> ApprovalResponse:
@@ -466,10 +471,11 @@ def test_prepared_split_rejects_exact_target_before_graph_build(tmp_path) -> Non
         _create_synthetic_dataset()
     )
     X_train[TARGET_COLUMN] = y_train
+    X_val[TARGET_COLUMN] = y_val
 
     with patch(
         "scripts.run_approval_supervisor.build_approval_supervisor_graph"
-    ) as builder, pytest.raises(ValueError, match="Target leakage detected"):
+    ) as builder, pytest.raises(InputValidationError) as caught:
         create_approval_supervisor_session_from_split(
             X_train,
             y_train,
@@ -479,4 +485,112 @@ def test_prepared_split_rejects_exact_target_before_graph_build(tmp_path) -> Non
             run_id="day21a-exact-target",
             time_budget_seconds=1,
         )
+    assert caught.value.issue.code is InputValidationCode.TARGET_LEAKAGE
     builder.assert_not_called()
+
+
+def test_non_finite_metric_is_null_encoded_with_exact_reporting_marker(
+    tmp_path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    session = create_approval_supervisor_session(
+        artifact_root=artifact_root,
+        run_id="day21b-non-finite-reporting",
+        time_budget_seconds=1,
+    )
+    summary_path = _summary_path(artifact_root, session.run_id)
+    raw_summary = {
+        "run_id": session.run_id,
+        "supervisor_status": "completed",
+        "execution_outcome": "completed",
+        "degraded_summary": False,
+        "approval_status": "approved",
+        "final_decision": "ACCEPT",
+        "candidate_evaluation": {"roc_auc": float("nan")},
+        "summary_construction_error": None,
+        "summary_artifact_path": summary_path,
+    }
+    with patch.object(session, "_capture_attempt_records"), patch.object(
+        session, "_build_summary", return_value=raw_summary
+    ):
+        event = session._terminal_event(session.initial_state)
+
+    assert math.isnan(raw_summary["candidate_evaluation"]["roc_auc"])
+    assert event.summary["candidate_evaluation"]["roc_auc"] is None
+    assert event.summary["reporting_encoding"]["non_finite_fields"] == [
+        {
+            "path": "/candidate_evaluation/roc_auc",
+            "reason": "non_finite_numeric",
+            "source_value": "NaN",
+        }
+    ]
+    persisted = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert persisted == event.summary
+    json.dumps(persisted, allow_nan=False)
+    assert not (summary_path.parent / f".{SUMMARY_FILENAME}.tmp").exists()
+
+
+def test_summary_capture_failure_persists_fixed_schema_degraded_summary(
+    tmp_path,
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    session = create_approval_supervisor_session(
+        artifact_root=artifact_root,
+        run_id="day21b-degraded-summary",
+        time_budget_seconds=1,
+    )
+    with patch.object(
+        session,
+        "_capture_attempt_records",
+        side_effect=RuntimeError("forced attempt capture failure"),
+    ), patch(
+        "scripts.run_approval_supervisor.build_approval_audit",
+        side_effect=ValueError("forced approval projection failure"),
+    ):
+        event = session._terminal_event(session.initial_state)
+
+    assert event.status is ApprovalRunStatus.FAILED
+    summary = event.summary
+    assert summary["degraded_summary"] is True
+    assert summary["execution_outcome"] == "summary_construction_failure"
+    assert summary["approval_status"] == "unknown"
+    assert summary["final_decision"] is None
+    assert summary["attempt_records"] == []
+    assert summary["summary_construction_error"] == {
+        "type": "RuntimeError",
+        "message": "forced attempt capture failure",
+    }
+    assert summary["reporting_encoding"]["non_finite_fields"] == []
+    assert "candidate_evaluation" not in summary
+    assert "baseline_result" not in summary
+    assert "decision_result" not in summary
+    assert "search_result" not in summary
+    summary_path = Path(summary["summary_artifact_path"])
+    assert json.loads(summary_path.read_text(encoding="utf-8")) == summary
+    json.dumps(summary, allow_nan=False)
+
+
+def test_atomic_summary_persistence_failure_does_not_terminalize_session(
+    tmp_path,
+) -> None:
+    session = create_approval_supervisor_session(
+        artifact_root=tmp_path / "artifacts",
+        run_id="day21b-persistence-failure",
+        time_budget_seconds=1,
+    )
+    with patch.object(session, "_capture_attempt_records"), patch.object(
+        session,
+        "_build_summary",
+        return_value={
+            "run_id": session.run_id,
+            "supervisor_status": "failed",
+            "approval_status": "unknown",
+            "final_decision": None,
+        },
+    ), patch(
+        "scripts.run_approval_supervisor._write_json_atomically",
+        side_effect=OSError("forced write failure"),
+    ), pytest.raises(OSError, match="forced write failure"):
+        session._terminal_event(session.initial_state)
+
+    assert session._terminal is False

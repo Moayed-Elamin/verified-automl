@@ -11,12 +11,13 @@ import pytest
 from scripts.run_day13_integration import TARGET_COLUMN, _create_synthetic_dataset
 from src.adversarial.contracts import MutationPhase, ScenarioOutcome
 from src.adversarial.scenarios import build_scenario_data, scenario_catalog
+from src.orchestration.input_validation import InputValidationError
 
 
 EXPECTED_OUTCOMES = {
     "clean_control": "completed",
     "missing_feature_values": "completed",
-    "non_finite_numeric_values": "node_recorded_failure",
+    "non_finite_numeric_values": "validation_rejected",
     "mixed_numeric_strings": "completed",
     "unseen_validation_categories": "completed",
     "high_cardinality_categories": "completed",
@@ -24,7 +25,7 @@ EXPECTED_OUTCOMES = {
     "severe_class_imbalance": "completed",
     "missing_target": "validation_rejected",
     "malformed_target": "validation_rejected",
-    "target_proxy_leakage": "uncaught_exception",
+    "target_proxy_leakage": "validation_rejected",
 }
 
 
@@ -62,9 +63,9 @@ def test_scenario_data_is_deterministic(scenario_id) -> None:
 def test_pre_split_rejections_are_deterministic_and_unmodified(scenario_id) -> None:
     errors = []
     for _ in range(2):
-        with pytest.raises((KeyError, TypeError, ValueError)) as caught:
+        with pytest.raises(InputValidationError) as caught:
             build_scenario_data(_scenario(scenario_id))
-        errors.append((type(caught.value).__name__, str(caught.value)))
+        errors.append(caught.value.to_dict())
     assert errors[0] == errors[1]
 
 
@@ -73,7 +74,7 @@ def test_building_scenarios_never_mutates_the_clean_factory_output() -> None:
     for scenario in scenario_catalog():
         try:
             build_scenario_data(scenario)
-        except (KeyError, TypeError, ValueError):
+        except InputValidationError:
             pass
     after = _create_synthetic_dataset()
 
