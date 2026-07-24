@@ -29,10 +29,14 @@ from __future__ import annotations
 
 import copy
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from src.budget.contracts import BudgetPolicy, BudgetViolationCode
 
 from scripts.run_approval_supervisor import SUMMARY_FILENAME, _summary_directory
 from scripts.run_tracked_approval_supervisor import (
@@ -102,18 +106,27 @@ class _RunRecord:
     result: dict[str, Any] | None = None
     error: RunErrorDetail | None = None
     future: Future | None = None
+    budget_policy: BudgetPolicy | None = None
 
 
 class RunRegistry:
     """Own every API-managed run, its lock, and the shared worker pool."""
 
     def __init__(
-        self, *, artifact_root: Path, max_workers: int = DEFAULT_MAX_WORKERS
+        self,
+        *,
+        artifact_root: Path,
+        max_workers: int = DEFAULT_MAX_WORKERS,
+        shutdown_drain_seconds: float = 10.0,
     ) -> None:
         self._artifact_root = Path(artifact_root)
         self._records: dict[str, _RunRecord] = {}
         self._lock = threading.Lock()
         self._closed = False
+        drain = float(shutdown_drain_seconds)
+        if not drain > 0:
+            raise ValueError("shutdown_drain_seconds must be positive.")
+        self._drain_seconds = drain
         # Spawns no threads until the first submit, so an unused app costs none.
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="automl-run"
@@ -142,6 +155,21 @@ class RunRegistry:
                     f"Run {request.run_id!r} is already registered in this process."
                 )
             try:
+                # BudgetPolicy.__post_init__ is the value-policy authority for
+                # the Day 24 ceilings: an out-of-range override raises
+                # ValueError here and maps to 400, exactly like _validate_*.
+                policy_overrides = {
+                    name: value
+                    for name, value in (
+                        ("run_deadline_seconds", request.run_deadline_seconds),
+                        ("max_dataset_rows", request.max_dataset_rows),
+                        ("max_feature_columns", request.max_feature_columns),
+                        ("max_dataset_bytes", request.max_dataset_bytes),
+                        ("max_artifact_bytes", request.max_artifact_bytes),
+                    )
+                    if value is not None
+                }
+                policy = BudgetPolicy(**policy_overrides)
                 session = create_tracked_approval_supervisor_session(
                     artifact_root=self._artifact_root,
                     run_id=request.run_id,
@@ -149,6 +177,7 @@ class RunRegistry:
                     retry_budget=request.retry_budget,
                     minimum_improvement=request.minimum_improvement,
                     enable_mlflow=request.enable_mlflow,
+                    budget_policy=policy,
                 )
             except FileExistsError as exc:
                 raise RunConflictError(str(exc)) from exc
@@ -165,6 +194,7 @@ class RunRegistry:
                 session=session,
                 lock=threading.RLock(),
                 status=RunStatus.RUNNING,
+                budget_policy=policy,
             )
             self._records[run_id] = record
 
@@ -254,14 +284,56 @@ class RunRegistry:
         with self._lock:
             return len(self._records)
 
-    def shutdown(self, *, wait: bool = True) -> None:
-        """Stop accepting work and join the worker pool. Idempotent."""
+    def shutdown(
+        self, *, wait: bool = True, drain_seconds: float | None = None
+    ) -> None:
+        """Stop accepting work and drain workers for a bounded time. Idempotent.
+
+        The previous unbounded ``shutdown(wait=True)`` blocked forever on a
+        hung worker. The drain now waits at most ``drain_seconds`` (default
+        10), then marks every record still running as failed with
+        ``WORKER_ABANDONED_AT_SHUTDOWN`` evidence and returns without joining.
+        Python cannot kill an in-flight thread, so interpreter exit may still
+        wait on a truly wedged non-daemon worker — that limitation is
+        documented, not hidden.
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
-        # Drops queued steps that never started; still joins in-flight ones.
-        self._executor.shutdown(wait=wait, cancel_futures=True)
+            records = list(self._records.values())
+        # Reject new work and drop queued-but-unstarted steps immediately.
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        if not wait:
+            return
+
+        limit = float(drain_seconds) if drain_seconds is not None else self._drain_seconds
+        deadline = time.monotonic() + limit
+        futures = [record.future for record in records if record.future is not None]
+        if futures:
+            wait_for_futures(futures, timeout=max(0.0, deadline - time.monotonic()))
+
+        for record in records:
+            with record.lock:
+                future = record.future
+                cancelled = future is not None and future.cancelled()
+                unfinished = future is not None and not future.done()
+                if record.status is RunStatus.RUNNING and (cancelled or unfinished):
+                    record.status = RunStatus.FAILED
+                    record.approval_request = None
+                    record.result = None
+                    record.error = RunErrorDetail(
+                        type=BudgetViolationCode.WORKER_ABANDONED_AT_SHUTDOWN.value,
+                        message=(
+                            "queued work was cancelled at shutdown."
+                            if cancelled
+                            else (
+                                f"worker did not finish within the "
+                                f"{limit:g}-second shutdown drain and was "
+                                "abandoned."
+                            )
+                        ),
+                    )
 
     # ------------------------------------------------------------------
     # Internals
@@ -286,7 +358,31 @@ class RunRegistry:
             ),
             result=copy.deepcopy(record.result),
             error=record.error,
+            budget_evidence=self._budget_evidence(record),
         )
+
+    @staticmethod
+    def _budget_evidence(record: _RunRecord) -> dict[str, Any] | None:
+        """Guard-rail evidence for one run. Callers must hold ``record.lock``.
+
+        API approval runs make no Claude advisory call, so token usage is
+        explicitly ``not_applicable``. Terminal resource evidence comes from
+        the authoritative persisted approval summary, never recomputed here.
+        """
+        if record.budget_policy is None:
+            return None
+        evidence: dict[str, Any] = {
+            "policy": record.budget_policy.to_dict(),
+            "claude_usage": "not_applicable",
+            "terminal_evidence": None,
+        }
+        if record.result is not None:
+            summary = record.result.get("approval_summary")
+            if isinstance(summary, dict):
+                evidence["terminal_evidence"] = copy.deepcopy(
+                    summary.get("budget_evidence")
+                )
+        return evidence
 
     def _dispatch(self, record: _RunRecord, step: str, response: Any) -> None:
         """Schedule one step. Callers must hold ``record.lock``."""

@@ -49,8 +49,12 @@ class RunRequest(BaseModel):
     """One request to start a tracked approval run.
 
     No field declares a value constraint. That is deliberate: the
-    ``_validate_*`` helpers remain the single source of policy truth, so a
-    malformed *type* is a 422 and an out-of-range *value* is a 400.
+    ``_validate_*`` helpers and ``BudgetPolicy.__post_init__`` remain the
+    single source of policy truth, so a malformed *type* is a 422 and an
+    out-of-range *value* is a 400.
+
+    The Day 24 ceilings are optional overrides: ``None`` keeps the validated
+    ``BudgetPolicy`` default for that limit.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -60,6 +64,11 @@ class RunRequest(BaseModel):
     retry_budget: int = DEFAULT_RETRY_BUDGET
     minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT
     enable_mlflow: bool = False
+    run_deadline_seconds: float | None = None
+    max_dataset_rows: int | None = None
+    max_feature_columns: int | None = None
+    max_dataset_bytes: int | None = None
+    max_artifact_bytes: int | None = None
 
 
 class ApprovalRequestBody(BaseModel):
@@ -102,6 +111,10 @@ class RunStatusResponse(BaseModel):
     approval_request: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     error: RunErrorDetail | None = None
+    # Day 24: the run's guard-rail policy plus, once terminal, the persisted
+    # budget evidence. API approval runs make no Claude call, so token usage
+    # is explicitly not_applicable rather than silently absent.
+    budget_evidence: dict[str, Any] | None = None
 
 
 class HealthResponse(BaseModel):

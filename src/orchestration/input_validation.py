@@ -33,6 +33,9 @@ class InputValidationCode(str, Enum):
     NON_FINITE_FEATURE = "NON_FINITE_FEATURE"
     MISSING_TARGET = "MISSING_TARGET"
     TARGET_LEAKAGE = "TARGET_LEAKAGE"
+    DATASET_ROW_LIMIT = "DATASET_ROW_LIMIT"
+    DATASET_COLUMN_LIMIT = "DATASET_COLUMN_LIMIT"
+    DATASET_MEMORY_LIMIT = "DATASET_MEMORY_LIMIT"
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,65 @@ def _raise(
             details=details or {},
         )
     )
+
+
+def _frame_memory_bytes(frame: pd.DataFrame) -> int:
+    """Deep DataFrame memory, including object-dtype payloads."""
+    return int(frame.memory_usage(deep=True).sum())
+
+
+def _target_memory_bytes(labels: Any) -> int:
+    array = np.asarray(labels)
+    return int(array.nbytes)
+
+
+def _enforce_dataset_limits(
+    *,
+    rows: int,
+    columns: int,
+    memory_bytes: int,
+    limits: Any,
+    field_name: str,
+) -> None:
+    """Apply Day 24 dataset ceilings in stable row, column, memory order.
+
+    ``limits`` is any object exposing ``max_dataset_rows``,
+    ``max_feature_columns``, and ``max_dataset_bytes`` — in canonical runs the
+    validated ``BudgetPolicy``. ``None`` disables the ceilings so legacy
+    callers keep their exact behavior.
+    """
+    if limits is None:
+        return
+    max_rows = int(limits.max_dataset_rows)
+    max_columns = int(limits.max_feature_columns)
+    max_bytes = int(limits.max_dataset_bytes)
+    if rows > max_rows:
+        _raise(
+            InputValidationCode.DATASET_ROW_LIMIT,
+            field_name,
+            f"{field_name} exceeds the configured dataset row ceiling.",
+            details={"observed_rows": int(rows), "max_dataset_rows": max_rows},
+        )
+    if columns > max_columns:
+        _raise(
+            InputValidationCode.DATASET_COLUMN_LIMIT,
+            field_name,
+            f"{field_name} exceeds the configured feature column ceiling.",
+            details={
+                "observed_columns": int(columns),
+                "max_feature_columns": max_columns,
+            },
+        )
+    if memory_bytes > max_bytes:
+        _raise(
+            InputValidationCode.DATASET_MEMORY_LIMIT,
+            field_name,
+            f"{field_name} exceeds the configured dataset memory ceiling.",
+            details={
+                "observed_bytes": int(memory_bytes),
+                "max_dataset_bytes": max_bytes,
+            },
+        )
 
 
 def is_target_feature_name(feature_name: str, target_column: str) -> bool:
@@ -185,7 +247,9 @@ def _validate_targets(
     return [array for _name, array, _expected, _dtype in arrays]
 
 
-def validate_raw_dataset(dataset: Any, target_column: str) -> pd.Series:
+def validate_raw_dataset(
+    dataset: Any, target_column: str, *, limits: Any = None
+) -> pd.Series:
     """Validate the raw target boundary before deterministic splitting."""
     if not isinstance(dataset, pd.DataFrame):
         _raise(
@@ -199,6 +263,13 @@ def validate_raw_dataset(dataset: Any, target_column: str) -> pd.Series:
             f"dataset.{target_column}",
             f"dataset must contain target column {target_column!r}.",
         )
+    _enforce_dataset_limits(
+        rows=int(dataset.shape[0]),
+        columns=int(dataset.shape[1]) - 1,
+        memory_bytes=_frame_memory_bytes(dataset),
+        limits=limits,
+        field_name="dataset",
+    )
     target = dataset[target_column]
     _validate_targets([(f"dataset.{target_column}", target, None)])
     return target
@@ -212,6 +283,7 @@ def validate_prepared_split(
     *,
     dataset_source: Any,
     target_column: str,
+    limits: Any = None,
 ) -> str:
     """Validate a caller-owned split in deterministic fail-fast order."""
     if not isinstance(dataset_source, str) or not dataset_source.strip():
@@ -251,6 +323,18 @@ def validate_prepared_split(
                     "columns": int(frame.shape[1]),
                 },
             )
+    _enforce_dataset_limits(
+        rows=int(X_train.shape[0]) + int(X_val.shape[0]),
+        columns=int(X_train.shape[1]),
+        memory_bytes=(
+            _frame_memory_bytes(X_train)
+            + _frame_memory_bytes(X_val)
+            + _target_memory_bytes(y_train)
+            + _target_memory_bytes(y_val)
+        ),
+        limits=limits,
+        field_name="dataset",
+    )
     for name, frame in frames:
         for index, column in enumerate(frame.columns):
             if not isinstance(column, str) or not column.strip():

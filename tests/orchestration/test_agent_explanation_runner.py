@@ -321,17 +321,25 @@ def test_cli_prints_identical_json(capsys, tmp_path) -> None:
 def test_real_adapter_uses_structured_parse_without_tools(monkeypatch) -> None:
     calls: list[dict] = []
     parsed = ClaudeExplanationDraft.model_construct()
+    usage = SimpleNamespace(
+        input_tokens=10,
+        output_tokens=5,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
 
     class FakeMessages:
         def parse(self, **kwargs):
             calls.append(kwargs)
             return SimpleNamespace(
-                content=[SimpleNamespace(type="text", parsed_output=parsed)]
+                content=[SimpleNamespace(type="text", parsed_output=parsed)],
+                usage=usage,
             )
 
     class FakeAnthropic:
         def __init__(self, **kwargs):
-            assert kwargs == {"api_key": "secret"}
+            # Day 24: retries are explicit, never an implicit SDK default.
+            assert kwargs == {"api_key": "secret", "max_retries": 2}
             self.messages = FakeMessages()
 
         def __enter__(self):
@@ -356,7 +364,8 @@ def test_real_adapter_uses_structured_parse_without_tools(monkeypatch) -> None:
         timeout_seconds=4.0,
     )
 
-    assert result is parsed
+    assert result.parsed is parsed
+    assert result.usage is usage
     assert calls == [
         {
             "model": "test-model",

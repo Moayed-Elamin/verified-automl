@@ -28,6 +28,8 @@ from src.agents.subgraphs import (
     build_feature_subgraph,
     build_training_subgraph,
 )
+from src.budget.contracts import RunBudgetExceededError
+from src.budget.deadline import RUN_BUDGET_ERROR_KEY, RunDeadline
 from src.modeling.schemas import Decision
 from src.orchestration.graph_state import GraphState
 from src.orchestration.nodes import RETRY_NODE, retry_node
@@ -36,6 +38,44 @@ from src.orchestration.state import OrchestrationStage
 SUPERVISOR_NODE = "supervisor"
 SUPERVISOR_ERROR_KEY = "supervisor"
 SUPERVISOR_RECURSION_LIMIT = 30
+
+
+def _record_run_budget_error(state: GraphState, deadline: RunDeadline, boundary: str) -> None:
+    """Record the deadline violation once under the run_budget error key."""
+    if RUN_BUDGET_ERROR_KEY not in state.control.error_state:
+        violation = deadline.violation(boundary=boundary)
+        state.control.error_state[RUN_BUDGET_ERROR_KEY] = [violation.message]
+
+
+def _with_deadline_checks(node_name: str, target: Any, deadline: RunDeadline | None):
+    """Wrap one node with cooperative pre- and post-stage deadline checks.
+
+    Enforcement is cooperative: a blocking stage can overrun before its
+    post-check runs; subprocess isolation is the escalation path. The
+    supervisor node itself never raises — once the violation is recorded, its
+    error-state routing already terminates the run gracefully, which preserves
+    an authoritatively produced decision. Every other node refuses to start
+    after expiry.
+    """
+    if deadline is None:
+        return target
+    invoke = target.invoke if hasattr(target, "invoke") else target
+
+    def bounded(state: GraphState) -> Any:
+        if deadline.expired():
+            _record_run_budget_error(state, deadline, f"before {node_name}")
+            if node_name != SUPERVISOR_NODE:
+                raise RunBudgetExceededError(
+                    deadline.violation(boundary=f"before {node_name}")
+                )
+        result = invoke(state)
+        if deadline.expired():
+            # Evidence the stage already produced is preserved; the recorded
+            # error terminates the run at the next supervisor routing step.
+            _record_run_budget_error(state, deadline, f"after {node_name}")
+        return result
+
+    return bounded
 
 _ROLE_BY_NODE = {
     "profile": AgentRole.DATA,
@@ -131,18 +171,27 @@ def _route_from_approval_supervisor(state: GraphState) -> str:
     return route
 
 
-def _compile_supervisor_graph(*, checkpointer=None, require_approval: bool = False):
+def _compile_supervisor_graph(
+    *,
+    checkpointer=None,
+    require_approval: bool = False,
+    deadline: RunDeadline | None = None,
+):
     """Compile the shared supervisor topology with optional Training approval."""
     builder = StateGraph(GraphState)
-    builder.add_node(SUPERVISOR_NODE, _supervisor_node)
-    builder.add_node(AgentRole.DATA.value, build_data_subgraph())
-    builder.add_node(AgentRole.FEATURE.value, build_feature_subgraph())
-    builder.add_node(AgentRole.TRAINING.value, build_training_subgraph())
-    builder.add_node(AgentRole.EVALUATION.value, build_evaluation_subgraph())
-    builder.add_node(RETRY_NODE, retry_node)
+
+    def add_bounded(node_name: str, target: Any) -> None:
+        builder.add_node(node_name, _with_deadline_checks(node_name, target, deadline))
+
+    add_bounded(SUPERVISOR_NODE, _supervisor_node)
+    add_bounded(AgentRole.DATA.value, build_data_subgraph())
+    add_bounded(AgentRole.FEATURE.value, build_feature_subgraph())
+    add_bounded(AgentRole.TRAINING.value, build_training_subgraph())
+    add_bounded(AgentRole.EVALUATION.value, build_evaluation_subgraph())
+    add_bounded(RETRY_NODE, retry_node)
     if require_approval:
-        builder.add_node(APPROVAL_REQUEST_NODE, approval_request_node)
-        builder.add_node(APPROVAL_GATE_NODE, approval_gate_node)
+        add_bounded(APPROVAL_REQUEST_NODE, approval_request_node)
+        add_bounded(APPROVAL_GATE_NODE, approval_gate_node)
 
     builder.add_edge(START, SUPERVISOR_NODE)
     builder.add_conditional_edges(
@@ -181,18 +230,19 @@ def _compile_supervisor_graph(*, checkpointer=None, require_approval: bool = Fal
     )
 
 
-def build_supervisor_graph():
+def build_supervisor_graph(deadline: RunDeadline | None = None):
     """Compile the original parent graph without human approval."""
-    return _compile_supervisor_graph()
+    return _compile_supervisor_graph(deadline=deadline)
 
 
-def build_approval_supervisor_graph(checkpointer):
+def build_approval_supervisor_graph(checkpointer, deadline: RunDeadline | None = None):
     """Compile the parent graph with approval before every Training attempt."""
     if checkpointer is None:
         raise ValueError("approval supervisor requires a checkpointer.")
     return _compile_supervisor_graph(
         checkpointer=checkpointer,
         require_approval=True,
+        deadline=deadline,
     )
 
 

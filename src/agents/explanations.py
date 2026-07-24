@@ -23,6 +23,8 @@ class ExplanationStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     COMPLETED = "completed"
     FAILED = "failed"
+    # Day 24: a budget guard rail refused the call before any message was sent.
+    REFUSED = "refused"
 
 
 class ExplanationErrorCode(str, Enum):
@@ -37,6 +39,10 @@ class ExplanationErrorCode(str, Enum):
     CITATION_VALIDATION = "citation_validation"
     AUTHORITY_VIOLATION = "authority_violation"
     RECOMMENDATION_VIOLATION = "recommendation_violation"
+    # Day 24 pre-flight refusals. Each is raised before messages.parse().
+    INPUT_TOKEN_BUDGET_EXCEEDED = "input_token_budget_exceeded"
+    COST_BUDGET_EXCEEDED = "cost_budget_exceeded"
+    UNKNOWN_MODEL_PRICING = "unknown_model_pricing"
 
 
 class CitationOwner(str, Enum):
@@ -155,10 +161,35 @@ class AdvisoryExplanationResult(_StrictModel):
     explanation_errors: list[ExplanationError] = Field(default_factory=list)
     model: str
     explanation_artifact_path: str
+    # Day 24: measured usage (all four SDK token fields plus estimated cost)
+    # and derived budget evidence. None when the advisory call did not run or
+    # the SDK returned no usage — that case is unobservable, not zero.
+    usage: dict[str, Any] | None = None
+    budget_evidence: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """Parsed advisory output plus the SDK usage that produced it.
+
+    ``usage`` carries the four token fields; ``None`` means the SDK returned
+    no usage object, which is recorded as unobservable rather than zero.
+    """
+
+    parsed: Any
+    usage: Any | None = None
 
 
 class ExplanationClient(Protocol):
     """Injectable boundary used by real and deterministic test clients."""
+
+    def count_tokens(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        model: str,
+    ) -> int: ...
 
     def generate(
         self,
@@ -195,6 +226,14 @@ class ExplanationMalformedResponseError(ExplanationBoundaryError):
 
 
 class ExplanationValidationError(ExplanationBoundaryError):
+    def __init__(self, code: ExplanationErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ExplanationBudgetRefusalError(ExplanationBoundaryError):
+    """A Day 24 guard rail refused the advisory call before it was sent."""
+
     def __init__(self, code: ExplanationErrorCode, message: str) -> None:
         super().__init__(message)
         self.code = code

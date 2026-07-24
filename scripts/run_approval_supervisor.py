@@ -54,6 +54,9 @@ from src.agents.supervisor import (
     build_agent_handoff_audit,
     build_approval_supervisor_graph,
 )
+from src.budget.contracts import BudgetPolicy, RunBudgetExceededError
+from src.budget.deadline import RUN_BUDGET_ERROR_KEY, RunDeadline
+from src.budget.ledger import ArtifactLedger
 from src.modeling.schemas import MetricName, SearchConfig
 from src.orchestration.graph_state import GraphState
 from src.orchestration.input_validation import validate_prepared_split
@@ -169,16 +172,37 @@ def _reporting_safe_summary(
     return projected
 
 
-def _write_json_atomically(path: Path, payload: Mapping[str, Any]) -> None:
-    """Persist strict JSON without exposing a partial authoritative file."""
+def _write_json_atomically(
+    path: Path,
+    payload: Mapping[str, Any],
+    *,
+    ledger: ArtifactLedger | None = None,
+    terminal: bool = False,
+) -> None:
+    """Persist strict JSON without exposing a partial authoritative file.
+
+    With a ledger, the serialized size is reserved atomically before the
+    write and committed after it; a failed write releases the reservation.
+    Terminal audit summaries draw on the ledger's terminal reserve so the
+    quota violation itself can always be recorded.
+    """
     serialized = json.dumps(payload, indent=2, allow_nan=False)
+    reservation: int | None = None
+    if ledger is not None:
+        reservation = ledger.reserve(
+            len(serialized.encode("utf-8")), terminal=terminal
+        )
     temporary_path = path.parent / f".{path.name}.tmp"
     try:
         temporary_path.write_text(serialized, encoding="utf-8")
         temporary_path.replace(path)
     except Exception:
         temporary_path.unlink(missing_ok=True)
+        if ledger is not None and reservation is not None:
+            ledger.release(reservation)
         raise
+    if ledger is not None and reservation is not None:
+        ledger.commit(reservation)
 
 
 def _string_paths(value: Any) -> list[str]:
@@ -206,12 +230,19 @@ class ApprovalSupervisorSession:
         initial_state: GraphState,
         graph: Any,
         dataset_source: str = "deterministic_synthetic",
+        budget_policy: BudgetPolicy | None = None,
+        run_deadline: RunDeadline | None = None,
+        artifact_ledger: ArtifactLedger | None = None,
     ) -> None:
         self.artifact_root = artifact_root
         self.run_id = run_id
         self.initial_state = initial_state
         self.graph = graph
         self.dataset_source = str(dataset_source)
+        self.budget_policy = budget_policy
+        self.run_deadline = run_deadline
+        self.artifact_ledger = artifact_ledger
+        self._tree_totals: dict[str, int] = {}
         self.config = {"configurable": {"thread_id": run_id}}
         self._raw_train_dimensions = [
             int(initial_state.X_train.shape[0]),
@@ -233,6 +264,8 @@ class ApprovalSupervisorSession:
         if self._started:
             raise RuntimeError("approval session has already started.")
         self._started = True
+        if self.run_deadline is not None:
+            self.run_deadline.start()
         return self._invoke(self.initial_state)
 
     def resume(
@@ -250,7 +283,59 @@ class ApprovalSupervisorSession:
         pending = values.get("pending_approval")
         history = list(values.get("approval_history", []))
         validated = validate_approval_response(response, pending, history)
+        # The clock counts active execution only: it paused at the interrupt
+        # and resumes now that a validated response is being consumed.
+        if self.run_deadline is not None:
+            self.run_deadline.resume()
         return self._invoke(Command(resume=validated.to_dict()))
+
+    def _charge_run_artifacts(self) -> Any:
+        """Account bytes Day 13 stages wrote under this run's attempt trees.
+
+        Inner authorities write their own files; growth is measured after
+        each graph step and charged exactly once. Files are never deleted to
+        recover quota — a violation terminates the run with evidence.
+        """
+        if self.artifact_ledger is None:
+            return None
+        retry_budget = int(self.initial_state.control.retry_budget)
+        for attempt in range(1, retry_budget + 2):
+            directory = (
+                self.artifact_root
+                / f"attempt_{attempt}"
+                / "agentic_automl"
+                / "runs"
+                / self.run_id
+            )
+            key = str(directory)
+            self._tree_totals[key] = self.artifact_ledger.charge_tree(
+                directory, already_charged=self._tree_totals.get(key, 0)
+            )
+        return self.artifact_ledger.first_violation()
+
+    def _budget_evidence_payload(self) -> dict[str, Any] | None:
+        """Strict-JSON budget evidence for persisted summaries."""
+        if (
+            self.budget_policy is None
+            and self.run_deadline is None
+            and self.artifact_ledger is None
+        ):
+            return None
+        return {
+            "policy": (
+                self.budget_policy.to_dict() if self.budget_policy is not None else None
+            ),
+            "deadline": (
+                self.run_deadline.to_evidence()
+                if self.run_deadline is not None
+                else None
+            ),
+            "artifact_ledger": (
+                self.artifact_ledger.snapshot()
+                if self.artifact_ledger is not None
+                else None
+            ),
+        }
 
     def _invoke(self, value: Any) -> ApprovalRunEvent:
         with warnings.catch_warnings(record=True) as caught:
@@ -264,6 +349,7 @@ class ApprovalSupervisorSession:
                 return self._terminal_event(evidence, uncaught_exception=exc)
         self._capture_warnings(caught)
 
+        ledger_violation = self._charge_run_artifacts()
         interrupts = result.get("__interrupt__", [])
         if interrupts:
             pending = result.get("pending_approval")
@@ -271,12 +357,26 @@ class ApprovalSupervisorSession:
                 raise RuntimeError("interrupted graph did not retain a typed request.")
             if len(interrupts) != 1 or interrupts[0].value != pending.to_dict():
                 raise RuntimeError("interrupt payload does not match pending approval.")
+            if ledger_violation is not None:
+                # Over quota while awaiting approval: terminate with evidence
+                # instead of asking a human to authorize more spend.
+                return self._terminal_event(
+                    result,
+                    uncaught_exception=RunBudgetExceededError(ledger_violation),
+                )
             self._capture_attempt_records(result)
+            if self.run_deadline is not None:
+                self.run_deadline.pause()
             return ApprovalRunEvent(
                 run_id=self.run_id,
                 status=ApprovalRunStatus.AWAITING_APPROVAL,
                 approval_request=pending,
             )
+        if ledger_violation is not None:
+            control = _result_value(result, "control")
+            messages = control.error_state.setdefault(RUN_BUDGET_ERROR_KEY, [])
+            if ledger_violation.message not in messages:
+                messages.append(ledger_violation.message)
         return self._terminal_event(result)
 
     def _capture_warnings(self, caught: list[Any]) -> None:
@@ -294,6 +394,18 @@ class ApprovalSupervisorSession:
     ) -> ApprovalRunEvent:
         if self._terminal:
             raise RuntimeError("approval session attempted to finalize more than once.")
+        if self.run_deadline is not None:
+            self.run_deadline.pause()
+        if isinstance(uncaught_exception, RunBudgetExceededError):
+            # Guarantee the run_budget entry even when the raising superstep
+            # was never checkpointed, so the summary always carries the code.
+            try:
+                control = _result_value(evidence, "control")
+                messages = control.error_state.setdefault(RUN_BUDGET_ERROR_KEY, [])
+                if str(uncaught_exception) not in messages:
+                    messages.append(str(uncaught_exception))
+            except Exception:  # noqa: BLE001 - evidence shape is untrusted here
+                pass
         try:
             self._capture_attempt_records(
                 evidence,
@@ -313,7 +425,9 @@ class ApprovalSupervisorSession:
         summary_dir = _summary_directory(self.artifact_root, self.run_id)
         summary_path = summary_dir / SUMMARY_FILENAME
         summary_dir.mkdir(parents=True, exist_ok=False)
-        _write_json_atomically(summary_path, summary)
+        _write_json_atomically(
+            summary_path, summary, ledger=self.artifact_ledger, terminal=True
+        )
         self._terminal = True
 
         if summary["supervisor_status"] == "failed":
@@ -399,6 +513,10 @@ class ApprovalSupervisorSession:
             "summary_artifact_path": str(summary_path),
             "reporting_encoding": {"non_finite_fields": []},
         }
+        try:
+            summary["budget_evidence"] = self._budget_evidence_payload()
+        except Exception:  # noqa: BLE001 - fallback must remain independent
+            summary["budget_evidence"] = None
         json.dumps(summary, allow_nan=False)
         return summary
 
@@ -620,6 +738,7 @@ class ApprovalSupervisorSession:
             "runtime_warnings": self._runtime_warnings,
             "artifact_paths": control.artifact_paths,
             "summary_artifact_path": summary_path,
+            "budget_evidence": self._budget_evidence_payload(),
         }
         return _jsonable(summary)
 
@@ -654,8 +773,17 @@ def _build_approval_supervisor_session(
     X_val: Any,
     y_val: Any,
     dataset_source: str,
+    budget_policy: BudgetPolicy | None = None,
+    run_deadline: RunDeadline | None = None,
 ) -> ApprovalSupervisorSession:
     """Build the shared Day 20A state and graph from an explicit split."""
+    policy = budget_policy if budget_policy is not None else BudgetPolicy()
+    deadline = (
+        run_deadline
+        if run_deadline is not None
+        else RunDeadline(policy.run_deadline_seconds)
+    )
+    ledger = ArtifactLedger(policy.max_artifact_bytes)
     source = validate_prepared_split(
         X_train,
         y_train,
@@ -663,6 +791,7 @@ def _build_approval_supervisor_session(
         y_val,
         dataset_source=dataset_source,
         target_column=TARGET_COLUMN,
+        limits=policy,
     )
     _assert_raw_features_are_target_free(X_train, X_val)
 
@@ -695,13 +824,16 @@ def _build_approval_supervisor_session(
         search_config=search_config,
     )
     checkpointer = create_approval_checkpointer()
-    graph = build_approval_supervisor_graph(checkpointer)
+    graph = build_approval_supervisor_graph(checkpointer, deadline=deadline)
     return ApprovalSupervisorSession(
         artifact_root=artifact_root,
         run_id=run_id,
         initial_state=state,
         graph=graph,
         dataset_source=source,
+        budget_policy=policy,
+        run_deadline=deadline,
+        artifact_ledger=ledger,
     )
 
 
@@ -717,6 +849,8 @@ def create_approval_supervisor_session_from_split(
     retry_budget: int = DEFAULT_RETRY_BUDGET,
     minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
     dataset_source: str = "prepared_split",
+    budget_policy: BudgetPolicy | None = None,
+    run_deadline: RunDeadline | None = None,
 ) -> ApprovalSupervisorSession:
     """Create the Day 20A session from a caller-owned train/validation split."""
     root, resolved_run_id, budget, retries, improvement = (
@@ -739,6 +873,8 @@ def create_approval_supervisor_session_from_split(
         X_val=X_val,
         y_val=y_val,
         dataset_source=dataset_source,
+        budget_policy=budget_policy,
+        run_deadline=run_deadline,
     )
 
 
@@ -748,6 +884,8 @@ def create_approval_supervisor_session(
     time_budget_seconds: float = DEFAULT_TIME_BUDGET_SECONDS,
     retry_budget: int = DEFAULT_RETRY_BUDGET,
     minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
+    budget_policy: BudgetPolicy | None = None,
+    run_deadline: RunDeadline | None = None,
 ) -> ApprovalSupervisorSession:
     """Validate, prepare, and compile one same-process approval session."""
     root, resolved_run_id, budget, retries, improvement = (
@@ -772,6 +910,8 @@ def create_approval_supervisor_session(
         X_val=X_val,
         y_val=y_val,
         dataset_source="deterministic_synthetic",
+        budget_policy=budget_policy,
+        run_deadline=run_deadline,
     )
 
 

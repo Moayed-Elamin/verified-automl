@@ -33,6 +33,7 @@ from src.agents.approvals import (
     ApprovalRunEvent,
     ApprovalRunStatus,
 )
+from src.budget.contracts import BudgetPolicy
 from src.tracking.contracts import (
     ExperimentTracker,
     TrackedApprovalResult,
@@ -119,10 +120,26 @@ class TrackedApprovalSupervisorSession:
             tracking_summary_path=str(tracking_path),
         )
         payload = result.to_dict()
+        serialized = json.dumps(payload, indent=2)
+        # The tracking summary is run-owned terminal audit evidence: reserve
+        # its exact byte size on the shared ledger before persisting.
+        ledger = getattr(self.approval_session, "artifact_ledger", None)
+        reservation = (
+            ledger.reserve(len(serialized.encode("utf-8")), terminal=True)
+            if ledger is not None
+            else None
+        )
         tracking_dir.mkdir(parents=True, exist_ok=False)
         temporary_path = tracking_dir / f".{TRACKING_SUMMARY_FILENAME}.tmp"
-        temporary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        temporary_path.replace(tracking_path)
+        try:
+            temporary_path.write_text(serialized, encoding="utf-8")
+            temporary_path.replace(tracking_path)
+        except Exception:
+            if ledger is not None and reservation is not None:
+                ledger.release(reservation)
+            raise
+        if ledger is not None and reservation is not None:
+            ledger.commit(reservation)
         self._terminal = True
         return TrackedApprovalRunEvent(
             run_id=self.run_id,
@@ -170,6 +187,7 @@ def create_tracked_approval_supervisor_session(
     minimum_improvement: float = DEFAULT_MINIMUM_IMPROVEMENT,
     enable_mlflow: bool = False,
     tracker: ExperimentTracker | None = None,
+    budget_policy: BudgetPolicy | None = None,
 ) -> TrackedApprovalSupervisorSession:
     """Validate and create one terminal-only tracked approval session."""
     candidate_run_id = _generate_run_id() if run_id is None else run_id
@@ -190,6 +208,7 @@ def create_tracked_approval_supervisor_session(
         time_budget_seconds=budget,
         retry_budget=retries,
         minimum_improvement=improvement,
+        budget_policy=budget_policy,
     )
     return TrackedApprovalSupervisorSession(
         artifact_root=artifact_root_path,
