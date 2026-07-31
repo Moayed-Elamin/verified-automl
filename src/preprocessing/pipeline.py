@@ -7,8 +7,6 @@ scaler means/stds, one-hot categories, category frequencies) is fitted inside th
 returned estimator, so it can only ever see training data.
 """
 
-import json
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -390,58 +388,3 @@ def build_preprocessing_pipeline(
     }
 
     return transformer, decisions
-
-
-if __name__ == "__main__":
-    project_root = Path(__file__).resolve().parents[2]
-
-    df = pd.read_parquet(
-        r"D:\SAIT\ML projects\Enterprise Customer Churn Prediction (KKBox)"
-        r"\data\processed\processed_data_hist_v1.parquet"
-    )
-
-    with open(project_root / "profile_churn_sample.json") as f:
-        profile = json.load(f)
-
-    target_col = "is_churn"
-    transformer, decisions = build_preprocessing_pipeline(profile, target_col)
-
-    summary = decisions["_summary"]
-    print("=== preprocessing decisions summary ===")
-    print(f"target_col          : {summary['target_col']}")
-    print(f"n_columns_profiled  : {summary['n_columns_profiled']}")
-    print()
-    for treatment, count in summary["treatment_counts"].items():
-        print(f"  {treatment:<30} {count:>3} columns")
-    print()
-    for treatment, cols in summary["columns_by_treatment"].items():
-        if cols:
-            print(f"  {treatment}: {cols}")
-    print()
-
-    # Temporal split: oldest 80% train, newest 20% test. Rows with a missing
-    # split_time sort last (pandas na_position='last') and so land in test.
-    df_sorted = df.sort_values("split_time", kind="mergesort")
-    split_idx = int(len(df_sorted) * 0.8)
-    train_df = df_sorted.iloc[:split_idx]
-    test_df = df_sorted.iloc[split_idx:]
-
-    y_train = train_df[target_col]
-    y_test = test_df[target_col]
-
-    print("=== temporal split ===")
-    print(f"train rows: {len(train_df):,}  split_time <= {train_df['split_time'].max()}")
-    print(f"test  rows: {len(test_df):,}  split_time >= {test_df['split_time'].min()}")
-    print()
-
-    # Fit on train only; the ColumnTransformer selects its own columns and drops
-    # the rest (remainder='drop'), including the target and datetime columns.
-    transformer.fit(train_df, y_train)
-    X_train = transformer.transform(train_df)
-    X_test = transformer.transform(test_df)
-
-    print("=== transformed shapes ===")
-    print(f"X_train: {X_train.shape}")
-    print(f"X_test : {X_test.shape}")
-    print(f"y_train: {y_train.shape}  (positive rate {y_train.mean():.4f})")
-    print(f"y_test : {y_test.shape}  (positive rate {y_test.mean():.4f})")

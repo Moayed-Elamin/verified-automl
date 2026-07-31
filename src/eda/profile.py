@@ -1,7 +1,5 @@
 """Pandas-only structured DataFrame profiling for downstream LLM interpretation."""
 
-import json
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -235,15 +233,3 @@ def profile_dataframe(df: pd.DataFrame, target_col: str | None = None) -> dict[s
         "negative_values_in_nonnegative_columns": negative_values_in_nonnegative_columns,
         "temporal_facts": temporal_facts,
     }
-
-
-if __name__ == "__main__":
-    df = pd.read_parquet(
-        r"D:\SAIT\ML projects\Enterprise Customer Churn Prediction (KKBox)\data\processed\processed_data_hist_v1.parquet"
-    )
-    profile = profile_dataframe(df, target_col="is_churn")
-    print(json.dumps(profile, indent=2))
-
-    output_path = Path(__file__).resolve().parents[2] / "profile_churn_sample.json"
-    with open(output_path, "w") as f:
-        json.dump(profile, f, indent=2)
